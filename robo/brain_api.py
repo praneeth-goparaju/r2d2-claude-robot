@@ -25,16 +25,13 @@ def _to_api(blocks: list[dict]) -> list[dict]:
     return out
 
 
-# A request with one of these words is about what the camera shows. The photo
-# then goes along with the request, which saves a whole round trip to Claude
-# (asking, being told "look", sending the photo, asking again): 1.5 to 6 s.
-SEEING_WORDS = ("see", "look", "looking", "watch", "show", "showing", "holding", "wearing", "colour", "color", "read")
+PREATTACH_PHOTO_WORDS = ("see", "look", "looking", "watch", "show", "showing", "holding", "wearing", "colour", "color", "read")
 
 
 def about_seeing(text: str) -> bool:
     import re
     words = set(re.findall(r"[a-z]+", text.lower()))
-    return any(w in words for w in SEEING_WORDS) or "what is this" in text.lower() or "what is that" in text.lower()
+    return any(w in words for w in PREATTACH_PHOTO_WORDS) or "what is this" in text.lower() or "what is that" in text.lower()
 
 
 PHOTO_GONE = {"type": "text", "text": "(a photo was attached here; it has been put away)"}
@@ -82,15 +79,14 @@ def with_breakpoint(messages: list[dict]) -> list[dict]:
 
 
 class DirectBrain:
-    def __init__(self, car, camera, voice, face=None, client=None):
+    def __init__(self, car, camera, voice, face=None):
         from .face import MockFace
         self.car, self.camera, self.voice = car, camera, voice
         self.face = face or MockFace(quiet=True)
         self.toolbox = Toolbox(car, camera, voice, self.face); self.toolbox.brain = self
-        # reads ANTHROPIC_API_KEY; a stuck call gives up instead of freezing the robot
-        self.client = client or anthropic.Anthropic(timeout=config.CLAUDE_TIMEOUT_S, max_retries=1)
+        self.client = anthropic.Anthropic(timeout=config.CLAUDE_TIMEOUT_S, max_retries=1)
         self.history: list[dict] = []
-        self.turn_sizes: list[int] = []  # how many messages of history each spoken exchange takes
+        self.turn_sizes: list[int] = []
         self.history_day = date.today()
         self.tools = [{"name": n, "description": DESCRIPTIONS[n], "input_schema": SCHEMAS[n]} for n in TOOL_NAMES]
         if config.WEB_SEARCH:
@@ -138,16 +134,16 @@ class DirectBrain:
     def handle(self, text: str, with_image: bool = True) -> str:
         """Run one spoken request. Returns the final spoken reply; never raises."""
         asked = text
-        if self.history_day != date.today():  # the conversation lasts one day
+        if self.history_day != date.today():
             self.history, self.turn_sizes, self.history_day = [], [], date.today()
         decorated, who = decorate(text)
         messages = [*self.history, {"role": "user", "content": self._with_photo(decorated) if with_image else decorated}]
         final = ""
-        spoken: list[str] = []  # said aloud on the way, before the final reply
-        searched = False        # Claude looked something up on the web
+        spoken: list[str] = []
+        searched = False
         try:
             for _ in range(config.MAX_TOOL_ROUNDS + 1):
-                if STOP.is_set():  # someone said stop: no more Claude rounds
+                if STOP.is_set():
                     self.car.stop()
                     return "Okay, I stopped."
                 config.log("claude", "asking Claude")
@@ -163,9 +159,9 @@ class DirectBrain:
                     if b.type == "server_tool_use":
                         searched = True
                         query = dict(b.input).get("query")
-                        if query:  # the other steps are Anthropic sifting through the results
+                        if query:
                             config.log("claude", f"searched the web for {query!r}")
-                u = getattr(resp, "usage", None)  # "from memory": the part of the prompt Anthropic had kept from the last call
+                u = getattr(resp, "usage", None)
                 sizes = (f" (read {u.input_tokens + (u.cache_creation_input_tokens or 0)} tokens new, "
                          f"{u.cache_read_input_tokens or 0} from memory, wrote {u.output_tokens})") if u else ""
                 config.log("claude", f"replied in {time.time() - t0:.1f} s: " + ("wants " + "; ".join(wants) if wants else "final answer") + sizes)
@@ -180,9 +176,6 @@ class DirectBrain:
                         final = "I lost my thread there. Ask me again?"
                     break
                 if final:
-                    # Words that come together with a tool call (the joke, before the
-                    # laugh) are said now. Only the last reply is returned, and these
-                    # used to be dropped: the robot laughed without telling the joke.
                     self.voice.say(final)
                     spoken.append(final)
                     final = ""
@@ -213,24 +206,23 @@ class DirectBrain:
             return "I cannot reach the internet right now."
         except anthropic.APIStatusError as e:
             self.car.stop(); print(f"[brain] API error {e.status_code}: {e}")
+            if e.status_code == 400:  # something in the kept conversation may be the reason, so begin a new one
+                self.history, self.turn_sizes = [], []
             return "Sorry, my brain hiccuped. Say that again?"
-        except Exception as e:  # a missing key raises TypeError here; a tool or the SDK may raise anything
+        except Exception as e:
             self.car.stop(); print(f"[brain] error: {e!r}")
             return "Sorry, my brain hiccuped. Say that again?"
         try:
             if who:
-                memory.mark_celebrated(who)  # only once Claude has actually answered
+                memory.mark_celebrated(who)
             self.toolbox.count_turn()
             memory.diary_add(asked, " ".join([*spoken, final]))
-        except Exception as e:  # a full or read-only SD card must not swallow the answer
+        except Exception as e:
             print(f"[brain] could not save: {e}")
-        # The exchange is kept with its tool calls and their results. Kept as the two
-        # sentences only, Claude saw answers with nothing behind them in the next
-        # request and took them back ("I hadn't actually looked").
         turn = [without_photos(m) for m in messages[len(self.history):]]
-        # Also after a web search: the pages it read are long, and would be sent
-        # along (and paid for) again with every later request of the conversation.
-        if not final or searched or turn[-1]["role"] != "assistant":  # cut off or refused: keep it simple and well-formed
+        # a call that was never carried out has no result, and the API then rejects the whole conversation
+        unanswered = resp.stop_reason in ("max_tokens", "refusal") and any(b.type == "tool_use" for b in resp.content)
+        if not final or searched or unanswered or turn[-1]["role"] != "assistant":
             turn = [{"role": "user", "content": asked}, {"role": "assistant", "content": " ".join([*spoken, final]).strip() or "(no reply)"}]
         self.history += turn
         self.turn_sizes.append(len(turn))

@@ -3,7 +3,7 @@
 Say "Hey R2-D2, what do you see?" or "Hey R2-D2, drive to the sofa and tell me
 what is there." Say "stop" at any time.
 """
-from _common import args  # noqa: F401  (sets sys.path)
+from _common import args  # noqa: F401
 
 from robo.main import parse_args, run
 

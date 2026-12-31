@@ -49,7 +49,7 @@ def load_state() -> dict:
 
 def save_state(**changes) -> dict:
     s = load_state(); s.update(changes)
-    part = STATE.with_suffix(".part")  # renamed when complete: a power cut cannot leave half a file
+    part = STATE.with_suffix(".part")
     part.write_text(json.dumps(s, indent=2))
     part.replace(STATE)
     own(STATE)
@@ -66,7 +66,7 @@ def apply_name(name: str) -> None:
     name = name.strip()[:20]
     if not name:
         raise ValueError("a name needs at least one letter")
-    if name.lower() == _BUILT_IN[0].lower():  # back to the name in config.py
+    if name.lower() == _BUILT_IN[0].lower():
         config.NAME, config.WAKE_WORDS, config.WAKE_SOUNDS_LIKE = _BUILT_IN[0], list(_BUILT_IN[1]), _BUILT_IN[2]
         return
     config.NAME = name.title()
@@ -82,7 +82,7 @@ def restore_name() -> None:
 
 def diary_add(request: str, reply: str) -> None:
     from .face import without_faces
-    reply = without_faces(reply)  # the [face:...] tags are stage directions, not what was said
+    reply = without_faces(reply)
     make_dir(DIARY)
     path = DIARY / f"{date.today().isoformat()}.jsonl"
     new = not path.exists()
@@ -102,7 +102,7 @@ def diary_today(limit: int = 40) -> str:
         try:
             rows.append(json.loads(line))
         except ValueError:
-            pass  # a line cut off by a power cut
+            pass
     rows = [r for r in rows if isinstance(r, dict) and {"t", "heard", "said"} <= r.keys()][-limit:]
     return "\n".join(f"{r['t']} heard: {r['heard']} | said: {r['said'][:160]}" for r in rows)
 

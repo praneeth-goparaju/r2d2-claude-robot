@@ -19,7 +19,6 @@ from PIL import Image, ImageDraw
 W, H = 128, 64
 EXPRESSIONS = ["neutral", "happy", "sad", "surprised", "love", "sleepy", "thinking",
                "listening", "talking", "wink", "hungry", "angry",
-               # the funny ones, each drawn by its own function below
                "laughing", "silly", "cool", "dizzy", "crying", "starstruck", "shy",
                "kiss", "confused", "scared", "robot", "singing"]
 
@@ -32,7 +31,6 @@ def render(state: str, gaze: float = 0.0, blink: bool = False, mouth_open: bool 
     if state in FUNNY:
         FUNNY[state](d, dx, blink, mouth_open)
         return img
-    # eye boxes: (x, y, w, h)
     eyes = {
         "neutral":   ((28, 18, 24, 24), (76, 18, 24, 24)),
         "happy":     ((28, 22, 24, 16), (76, 22, 24, 16)),
@@ -54,10 +52,9 @@ def render(state: str, gaze: float = 0.0, blink: bool = False, mouth_open: bool 
             _heart(d, x + dx + w // 2, y + h // 2, 12)
             continue
         d.rounded_rectangle((x + dx, y, x + dx + w, y + h), radius=min(6, h // 2), fill=1)
-        if state == "angry":  # slanted brows
+        if state == "angry":
             d.polygon([(x + dx - 2, y - 4), (x + dx + w + 2, y + 4), (x + dx + w + 2, y - 10), (x + dx - 2, y - 10)] if i == 0
                       else [(x + dx - 2, y + 4), (x + dx + w + 2, y - 4), (x + dx + w + 2, y - 10), (x + dx - 2, y - 10)], fill=0)
-    # mouth
     mouth = {"happy": "smile", "love": "smile", "wink": "smile", "sad": "frown", "hungry": "frown",
              "surprised": "o", "talking": "o", "angry": "flat"}.get(state, "flat")
     if mouth_open and state not in ("sleepy",):
@@ -70,7 +67,6 @@ def render(state: str, gaze: float = 0.0, blink: bool = False, mouth_open: bool 
         d.ellipse((58, 48, 70, 60), outline=1, width=2)
     else:
         d.line((54, 54, 74, 54), fill=1, width=2)
-    # extras
     if state == "sleepy":
         for x, y, s in ((100, 6, 6), (108, 2, 8)):
             d.line((x, y, x + s, y), fill=1); d.line((x + s, y, x, y + s), fill=1); d.line((x, y + s, x + s, y + s), fill=1)
@@ -87,9 +83,7 @@ def _heart(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int) -> None:
     d.polygon([(cx - r, cy - r // 3), (cx + r, cy - r // 3), (cx, cy + r)], fill=1)
 
 
-# The funny faces. Each function draws the whole face: d is the drawing, dx how
-# far the eyes are shifted to follow the camera, blink and mouth_open as in render().
-LEFT, RIGHT = 40, 88   # the middle of each eye
+LEFT, RIGHT = 40, 88
 
 
 def _closed_eyes(d, dx, y=30):
@@ -108,42 +102,42 @@ def _star(d, cx, cy, r):
 
 
 def _laughing(d, dx, blink, mouth_open):
-    for cx in (LEFT, RIGHT):   # eyes squeezed into arches
+    for cx in (LEFT, RIGHT):
         d.arc((cx + dx - 13, 18, cx + dx + 13, 44), 200, 340, fill=1, width=4)
-    d.chord((44, 34, 84, 62), 0, 180, fill=1)                    # wide open mouth
+    d.chord((44, 34, 84, 62), 0, 180, fill=1)
     if not mouth_open:
-        d.chord((52, 50, 76, 64), 180, 360, fill=0)              # tongue line
+        d.chord((52, 50, 76, 64), 180, 360, fill=0)
 
 
 def _silly(d, dx, blink, mouth_open):
     if blink:
         _closed_eyes(d, dx)
     else:
-        d.ellipse((LEFT + dx - 15, 10, LEFT + dx + 15, 40), fill=1)       # one big eye
+        d.ellipse((LEFT + dx - 15, 10, LEFT + dx + 15, 40), fill=1)
         d.ellipse((LEFT + dx - 2, 22, LEFT + dx + 6, 30), fill=0)
-        d.ellipse((RIGHT + dx - 8, 20, RIGHT + dx + 8, 36), fill=1)       # one small eye
+        d.ellipse((RIGHT + dx - 8, 20, RIGHT + dx + 8, 36), fill=1)
         d.ellipse((RIGHT + dx - 4, 24, RIGHT + dx + 2, 30), fill=0)
-    d.line((50, 46, 78, 46), fill=1, width=2)                            # mouth
-    d.rounded_rectangle((62, 46, 76, 58 if mouth_open else 62), radius=6, fill=1)   # tongue out
+    d.line((50, 46, 78, 46), fill=1, width=2)
+    d.rounded_rectangle((62, 46, 76, 58 if mouth_open else 62), radius=6, fill=1)
     d.line((69, 48, 69, 56), fill=0)
 
 
 def _cool(d, dx, blink, mouth_open):
-    d.line((14, 20, 114, 20), fill=1, width=3)                   # sunglasses
+    d.line((14, 20, 114, 20), fill=1, width=3)
     for cx in (LEFT, RIGHT):
         d.rounded_rectangle((cx + dx - 17, 18, cx + dx + 17, 38), radius=6, fill=1)
-        d.line((cx + dx - 10, 23, cx + dx - 2, 31), fill=0, width=2)   # a glint
+        d.line((cx + dx - 10, 23, cx + dx - 2, 31), fill=0, width=2)
     if mouth_open:
         d.ellipse((58, 46, 70, 58), outline=1, width=2)
     else:
-        d.arc((56, 40, 86, 58), 20, 120, fill=1, width=2)        # a smirk to one side
+        d.arc((56, 40, 86, 58), 20, 120, fill=1, width=2)
 
 
 def _dizzy(d, dx, blink, mouth_open):
-    for cx in (LEFT, RIGHT):                                     # spirals for eyes
+    for cx in (LEFT, RIGHT):
         for r in (13, 8, 3):
             d.arc((cx + dx - r, 28 - r, cx + dx + r, 28 + r), 0 if r != 8 else 180, 300 if r != 8 else 120, fill=1, width=2)
-    for i in range(4):                                           # a wobbly mouth
+    for i in range(4):
         d.arc((46 + i * 9, 50, 55 + i * 9, 58), 180 if i % 2 == 0 else 0, 360 if i % 2 == 0 else 180, fill=1, width=2)
     _star(d, 112, 10, 6); _star(d, 14, 14, 4)
 
@@ -153,8 +147,8 @@ def _crying(d, dx, blink, mouth_open):
         if blink:
             d.line((cx + dx - 12, 28, cx + dx + 12, 28), fill=1, width=3)
         else:
-            d.chord((cx + dx - 13, 14, cx + dx + 13, 40), 0, 180, fill=1)   # heavy lids
-        d.polygon([(cx + dx - 6, 36), (cx + dx - 10, 48), (cx + dx - 2, 48)], fill=1)   # tears
+            d.chord((cx + dx - 13, 14, cx + dx + 13, 40), 0, 180, fill=1)
+        d.polygon([(cx + dx - 6, 36), (cx + dx - 10, 48), (cx + dx - 2, 48)], fill=1)
         d.ellipse((cx + dx - 10, 44, cx + dx - 2, 52), fill=1)
     if mouth_open:
         d.ellipse((56, 48, 72, 62), outline=1, width=2)
@@ -171,23 +165,23 @@ def _starstruck(d, dx, blink, mouth_open):
 
 
 def _shy(d, dx, blink, mouth_open):
-    for cx in (LEFT, RIGHT):                                     # small eyes looking down and away
+    for cx in (LEFT, RIGHT):
         if blink:
             d.line((cx - 16, 30, cx - 2, 30), fill=1, width=3)
         else:
             d.ellipse((cx - 16, 22, cx - 2, 36), fill=1)
-        for i in range(3):                                       # blush
+        for i in range(3):
             d.line((cx - 8 + i * 6, 44, cx - 12 + i * 6, 50), fill=1)
     d.arc((56, 46, 72, 58), 20, 160, fill=1, width=2)
 
 
 def _kiss(d, dx, blink, mouth_open):
-    d.arc((LEFT + dx - 13, 18, LEFT + dx + 13, 40), 200, 340, fill=1, width=3)    # one eye shut
+    d.arc((LEFT + dx - 13, 18, LEFT + dx + 13, 40), 200, 340, fill=1, width=3)
     if blink:
         d.arc((RIGHT + dx - 13, 18, RIGHT + dx + 13, 40), 200, 340, fill=1, width=3)
     else:
         d.rounded_rectangle((RIGHT + dx - 12, 18, RIGHT + dx + 12, 40), radius=6, fill=1)
-    d.arc((58, 42, 68, 52), 270, 90, fill=1, width=2)            # lips drawn as a small 3
+    d.arc((58, 42, 68, 52), 270, 90, fill=1, width=2)
     d.arc((58, 50, 68, 60), 270, 90, fill=1, width=2)
     _heart(d, 100, 50, 7 if mouth_open else 6)
 
@@ -198,31 +192,31 @@ def _confused(d, dx, blink, mouth_open):
     else:
         d.rounded_rectangle((LEFT + dx - 12, 22, LEFT + dx + 12, 40), radius=6, fill=1)
         d.rounded_rectangle((RIGHT + dx - 10, 12, RIGHT + dx + 10, 36), radius=6, fill=1)
-    d.line((LEFT + dx - 14, 12, LEFT + dx + 14, 16), fill=1, width=2)   # one brow low, one high
+    d.line((LEFT + dx - 14, 12, LEFT + dx + 14, 16), fill=1, width=2)
     d.line((RIGHT + dx - 12, 6, RIGHT + dx + 12, 2), fill=1, width=2)
     d.line((52, 56, 60, 52), fill=1, width=2); d.line((60, 52, 68, 56), fill=1, width=2); d.line((68, 56, 76, 52), fill=1, width=2)
-    d.arc((108, 2, 120, 14), 180, 90, fill=1, width=2); d.line((114, 14, 114, 18), fill=1, width=2); d.point((114, 22), fill=1)   # a question mark
+    d.arc((108, 2, 120, 14), 180, 90, fill=1, width=2); d.line((114, 14, 114, 18), fill=1, width=2); d.point((114, 22), fill=1)
 
 
 def _scared(d, dx, blink, mouth_open):
-    for cx in (LEFT, RIGHT):                                     # wide eyes with tiny pupils
+    for cx in (LEFT, RIGHT):
         d.ellipse((cx - 16, 10, cx + 16, 42), outline=1, width=2)
         if not blink:
             d.ellipse((cx + dx - 3, 23, cx + dx + 3, 29), fill=1)
-    for i in range(5):                                           # chattering mouth
+    for i in range(5):
         d.line((46 + i * 8, 52 if i % 2 else 58, 54 + i * 8, 58 if i % 2 else 52), fill=1, width=2)
-    d.polygon([(118, 8), (114, 18), (122, 18)], fill=1); d.ellipse((114, 14, 122, 22), fill=1)   # a drop of sweat
+    d.polygon([(118, 8), (114, 18), (122, 18)], fill=1); d.ellipse((114, 14, 122, 22), fill=1)
 
 
 def _robot(d, dx, blink, mouth_open):
-    d.line((64, 0, 64, 6), fill=1, width=2); d.ellipse((60, 0, 68, 4), fill=1)   # antenna
+    d.line((64, 0, 64, 6), fill=1, width=2); d.ellipse((60, 0, 68, 4), fill=1)
     for cx in (LEFT, RIGHT):
         d.rectangle((cx - 14, 14, cx + 14, 38), outline=1, width=2)
         if blink:
             d.line((cx - 10, 26, cx + 10, 26), fill=1, width=2)
         else:
             d.rectangle((cx + dx - 6, 20, cx + dx + 6, 32), fill=1)
-    d.rectangle((44, 46, 84, 60), outline=1, width=2)            # a grille for a mouth
+    d.rectangle((44, 46, 84, 60), outline=1, width=2)
     for x in range(52, 84, 8):
         d.line((x, 46, x, 60), fill=1)
     if mouth_open:
@@ -230,13 +224,13 @@ def _robot(d, dx, blink, mouth_open):
 
 
 def _singing(d, dx, blink, mouth_open):
-    for cx in (LEFT, RIGHT):                                     # happy closed eyes
+    for cx in (LEFT, RIGHT):
         d.arc((cx + dx - 12, 22, cx + dx + 12, 42), 200, 340, fill=1, width=3)
     if mouth_open:
         d.ellipse((54, 42, 74, 62), fill=1)
     else:
         d.ellipse((58, 46, 70, 58), outline=1, width=2)
-    for x, y in ((104, 8), (16, 34)):                            # notes in the air
+    for x, y in ((104, 8), (16, 34)):
         d.ellipse((x, y + 10, x + 6, y + 15), fill=1); d.line((x + 6, y, x + 6, y + 12), fill=1, width=2); d.line((x + 6, y, x + 12, y + 3), fill=1, width=2)
 
 
@@ -245,10 +239,6 @@ FUNNY = {"laughing": _laughing, "silly": _silly, "cool": _cool, "dizzy": _dizzy,
          "robot": _robot, "singing": _singing}
 
 
-# Stage directions in a reply. Claude may write [face:laughing] or [sound:tada]
-# in its reply. Neither is spoken: at that point in the sentence the robot puts
-# the face on (with the matching head gesture) or plays the sound. Unlike the
-# express and play_sound tools this costs no extra round trip to Claude.
 def stage_directions(text: str) -> list[tuple[str, str]]:
     """Cut a reply into what to do in order: ("say", words), ("face", name) and
     ("sound", name). A face or sound that does not exist is dropped."""
@@ -353,7 +343,7 @@ def save_previews(folder: Path, scale: int = 3) -> list[Path]:
 class _BaseFace:
     """Shared state machine: current expression, gaze, blinking, talking."""
 
-    notice, notice_until = None, 0.0   # a picture shown in place of the face for a while
+    notice, notice_until = None, 0.0
 
     def __init__(self):
         self.state, self.gaze, self.talking = "neutral", 0.0, False
@@ -407,13 +397,12 @@ class _BaseFace:
             self._draw()
 
     def _animate(self) -> None:
+        # Waiting on _stop, not with time.sleep: close() then ends the thread at once.
         while not self._stop.is_set():
             if self.talking:
-                self._draw(mouth_open=random.random() < 0.5); time.sleep(0.15)
-            else:
-                time.sleep(random.uniform(2.5, 5.5))
-                if self.state not in ("sleepy", "wink"):
-                    self._draw(blink=True); time.sleep(0.12); self._draw()
+                self._draw(mouth_open=random.random() < 0.5); self._stop.wait(0.15)
+            elif not self._stop.wait(random.uniform(2.5, 5.5)) and self.state not in ("sleepy", "wink"):
+                self._draw(blink=True); self._stop.wait(0.12); self._draw()
 
     def _draw(self, blink: bool = False, mouth_open: bool = False) -> None:
         raise NotImplementedError
@@ -433,7 +422,7 @@ class Face(_BaseFace):
         super().__init__()
         self._draw()
 
-    failed = 0  # frames that did not reach the screen
+    failed_frames = 0
 
     def _draw(self, blink: bool = False, mouth_open: bool = False) -> None:
         """One frame to the screen. The screen shares its two wires with the Robot
@@ -442,7 +431,6 @@ class Face(_BaseFace):
         moves) is tried once more and then left out: the next one follows within
         seconds, and a lost blink must not end the blinking for good."""
         from .car import I2C_BUS
-        # the blink thread and the main thread both draw: one I2C write at a time
         with self._lock:
             frame = self.frame(blink, mouth_open)
             for attempt in (1, 2):
@@ -450,11 +438,11 @@ class Face(_BaseFace):
                     with I2C_BUS:
                         self.device.display(frame)
                     return
-                except OSError as e:
+                except Exception as e:  # luma has error types of its own
                     if attempt == 2:
-                        self.failed += 1
-                        if self.failed in (1, 10, 100, 1000):  # say it, but not for every frame
-                            print(f"[face] {self.failed} frame(s) did not reach the screen ({e}); check its four wires if this keeps growing")
+                        self.failed_frames += 1
+                        if self.failed_frames in (1, 10, 100, 1000):
+                            print(f"[face] {self.failed_frames} frame(s) did not reach the screen ({e}); check its four wires if this keeps growing")
                     else:
                         time.sleep(0.05)
 
@@ -472,7 +460,7 @@ class MockFace(_BaseFace):
 
     def _draw(self, blink: bool = False, mouth_open: bool = False) -> None:
         with self._lock:
-            self.last = self.frame(blink, mouth_open)  # exercise the renderer
+            self.last = self.frame(blink, mouth_open)
         self.frames += 1
 
 
@@ -481,6 +469,6 @@ def make_face(mock: bool):
         return MockFace()
     try:
         return Face()
-    except Exception as e:  # no screen wired yet: carry on without a face
+    except Exception as e:
         print(f"[face] no OLED found ({e}), using MockFace")
         return MockFace(quiet=True)

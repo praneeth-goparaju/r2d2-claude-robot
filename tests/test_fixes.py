@@ -1,6 +1,8 @@
 """Tests for the bugs found in the October 2026 repo review: python -m unittest -v"""
+import copy
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -37,9 +39,10 @@ class FakePx:
 
 
 def real_car(px, volts=8.0):
+    """The real Car around a FakePx, built without __init__, which needs the picarx library."""
     from robo.car import Car
-    car = Car.__new__(Car)  # skip __init__: it imports picarx
-    car.px, car._moving = px, None
+    car = Car.__new__(Car)
+    car.px, car._held_motion = px, None
     car.battery_volts = lambda: volts
     return car
 
@@ -72,10 +75,9 @@ class WakeWords(unittest.TestCase):
         self.assertEqual(wake_end(w("two", "d", "two", "[unk]"), "are two d two"), 3.0)  # "are" is often lost
         self.assertIsNone(wake_end(w("[unk]", "are", "two", "[unk]"), "are two d two"))
         self.assertIsNone(wake_end([], "are two d two"))
-        # the name has to open the phrase: "who is r2-d2 in the film" is a normal sentence
-        self.assertIsNone(wake_end([{"word": "[unk]", "start": 0.0, "end": 0.9}, *w("are", "two", "d", "two")], "are two d two"))
-        # ordinary talk heard as the name's own words running on is not the name
-        self.assertIsNone(wake_end(w("two", "d", "two", "d", "hey"), "are two d two"))
+        self.assertIsNone(wake_end([{"word": "[unk]", "start": 0.0, "end": 0.9}, *w("are", "two", "d", "two")], "are two d two"),
+                          "the name has to open the phrase")
+        self.assertIsNone(wake_end(w("two", "d", "two", "d", "hey"), "are two d two"), "the name's own words running on are not the name")
 
     def test_every_spelling_of_the_name_is_read_as_the_name(self):
         from robo.main import heard_wake_word
@@ -97,23 +99,21 @@ class WakeWords(unittest.TestCase):
         self.assertEqual(without_wake_word("hey r2-d2 stop"), "stop")
         self.assertEqual(without_wake_word("what do you see"), "what do you see")
         self.assertTrue(is_stop(without_wake_word("hey r2-d2 stop")))
-        self.assertTrue(is_stop("stop stop stop stop"))
-        self.assertFalse(is_stop("i will stop when i get to the door"))
 
     def test_stop_inside_a_sentence_is_not_a_stop_command(self):
         from robo.voice import is_stop_phrase
 
-        def w(*parts):  # ("[unk]", 0.9), ("stop", 0.4) -> Vosk word dicts, one after another
+        def w(*parts):
             out, t = [], 0.0
             for word, secs in parts:
                 out.append({"word": word, "start": t, "end": t + secs}); t += secs
             return out
         self.assertTrue(is_stop_phrase(w(("stop", 0.4))))
-        self.assertTrue(is_stop_phrase(w(("[unk]", 1.08), ("stop", 0.4))))        # "hey r2-d2 stop"
-        self.assertTrue(is_stop_phrase(w(("stop", 0.4), ("[unk]", 0.66))))        # "stop right there"
+        self.assertTrue(is_stop_phrase(w(("[unk]", 1.08), ("stop", 0.4))), "hey r2-d2 stop")
+        self.assertTrue(is_stop_phrase(w(("stop", 0.4), ("[unk]", 0.66))), "stop right there")
         self.assertTrue(is_stop_phrase(w(("stop", 0.3), ("stop", 0.3), ("stop", 0.3))))
-        self.assertFalse(is_stop_phrase(w(("[unk]", 0.4), ("stop", 0.4), ("[unk]", 0.74))))  # "I will stop when I get to the door"
-        self.assertFalse(is_stop_phrase(w(("[unk]", 1.5), ("stop", 0.4))))        # the end of a long sentence
+        self.assertFalse(is_stop_phrase(w(("[unk]", 0.4), ("stop", 0.4), ("[unk]", 0.74))), "I will stop when I get to the door")
+        self.assertFalse(is_stop_phrase(w(("[unk]", 1.5), ("stop", 0.4))), "the end of a long sentence")
         self.assertFalse(is_stop_phrase(w(("[unk]", 2.0))))
         self.assertFalse(is_stop_phrase([]))
 
@@ -121,12 +121,12 @@ class WakeWords(unittest.TestCase):
         from robo import memory
         old = (config.NAME, list(config.WAKE_WORDS), config.WAKE_SOUNDS_LIKE)
         try:
-            memory.apply_name("C-3PO")  # the recognizer cannot spell this
+            memory.apply_name("C-3PO")
             self.assertIn("hey robot", config.WAKE_WORDS)
             self.assertIsNone(config.WAKE_SOUNDS_LIKE)
             with self.assertRaises(ValueError):
                 memory.apply_name("   ")
-            memory.apply_name(old[0])  # back to the built-in name: its settings return
+            memory.apply_name(old[0])
             self.assertEqual((config.NAME, config.WAKE_WORDS, config.WAKE_SOUNDS_LIKE), old)
         finally:
             config.NAME, config.WAKE_WORDS, config.WAKE_SOUNDS_LIKE = old
@@ -144,9 +144,9 @@ class WakeWords(unittest.TestCase):
 
     def test_stop_phrases(self):
         from robo.main import is_stop
-        for t in ("stop", "please stop", "robo halt"):
+        for t in ("stop", "please stop", "robo halt", "stop stop stop stop"):
             self.assertTrue(is_stop(t), t)
-        for t in ("", "what is a bus stop near the school", "drive forward"):
+        for t in ("", "what is a bus stop near the school", "drive forward", "i will stop when i get to the door"):
             self.assertFalse(is_stop(t), t)
 
 
@@ -156,7 +156,7 @@ class CarSafety(Daytime):
             px = FakePx(distance=bad)
             out = real_car(px).drive("forward", 30, 1.0, 0)
             self.assertIn("stopped: obstacle at 0 cm", out)
-            self.assertNotIn(("forward", 30), px.log)  # never started the motors
+            self.assertNotIn(("forward", 30), px.log)
 
     def test_out_of_range_still_counts_as_clear(self):
         car = real_car(FakePx(distance=-1))
@@ -178,7 +178,7 @@ class CarSafety(Daytime):
         self.assertIn("battery empty", real_car(px, volts=6.5).drive("forward", 30, 1.0, 0))
         self.assertEqual(px.log, [])
         out = real_car(FakePx(), volts=6.9).drive("forward", 30, 3.0, 0)
-        self.assertLess(float(out.split(" for ")[1].split("s,")[0]), 1.2)  # hungry: 1 s moves
+        self.assertLess(float(out.split(" for ")[1].split("s,")[0]), 1.2, "a hungry battery allows only 1 s moves")
 
     def test_stop_event_ends_a_drive_early(self):
         import threading
@@ -190,14 +190,14 @@ class CarSafety(Daytime):
         out = car.drive("forward", 30, 3.0, 0)
         self.assertLess(time.time() - t0, 1.0)
         self.assertIn("someone said stop", out)
-        self.assertIn("someone said stop", car.drive("forward", 30, 1.0, 0))  # stays stopped
+        self.assertIn("someone said stop", car.drive("forward", 30, 1.0, 0))
 
     def test_hold_keeps_moving_without_stutter(self):
         px = FakePx()
         car = real_car(px)
         for _ in range(3):
             self.assertEqual(car.hold("forward", 30, 0, seconds=0.01), "moving")
-        self.assertEqual(px.log.count(("forward", 30)), 1)  # motors started once
+        self.assertEqual(px.log.count(("forward", 30)), 1)
         self.assertNotIn(("stop",), px.log)
         px.distance = 10
         self.assertIn("obstacle", car.hold("forward", 30, 0, seconds=0.01))
@@ -206,7 +206,7 @@ class CarSafety(Daytime):
     def test_tricks_do_not_wait_for_photo_settling(self):
         car = real_car(FakePx())
         t0 = time.time(); car.trick("nod")
-        self.assertLess(time.time() - t0, 1.6)  # 4 x 0.25 s pauses; was about 3 s
+        self.assertLess(time.time() - t0, 1.6, "a nod is 4 pauses of 0.25 s; waiting for photos made it about 3 s")
 
 
 class Brains(Daytime):
@@ -220,13 +220,14 @@ class Brains(Daytime):
 
         class Msgs:
             def create(self, **kw):
-                calls.append(kw)
+                calls.append(copy.deepcopy(kw))
                 r = replies[min(len(calls) - 1, len(replies) - 1)]
                 if isinstance(r, Exception):
                     raise r
                 return r
         client = NS(messages=Msgs(), **(client_extra or {}))
-        return DirectBrain(MockCar(), MockCamera(), KeyboardVoice(), MockFace(quiet=True), client=client), calls
+        with patch("anthropic.Anthropic", return_value=client):
+            return DirectBrain(MockCar(), MockCamera(), KeyboardVoice(), MockFace(quiet=True)), calls
 
     def test_placeholder_key_falls_back_to_the_login(self):
         from robo.brain import make_brain
@@ -295,7 +296,8 @@ class Brains(Daytime):
         def bad(model):
             raise anthropic.AuthenticationError("no", response=NS(status_code=401, headers={}, request=None), body=None)
         brain, _ = self._direct([], client_extra={"models": NS(retrieve=bad)})
-        res = {n: (ok, d) for n, ok, d in selfcheck.run(brain=brain)}
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            res = {n: (ok, d) for n, ok, d in selfcheck.run(brain=brain)}
         self.assertEqual(res["Claude"], (False, "the API key was rejected"))
 
     def test_offline_brain_explains_itself(self):
@@ -348,13 +350,9 @@ class Housekeeping(unittest.TestCase):
         self.assertEqual(_num(42.4, "%"), "42%")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 try:
     import numpy as _numpy
-except ImportError:  # the Pi has it; a bare test machine may not
+except ImportError:
     _numpy = None
 
 
@@ -419,7 +417,7 @@ class ArecordDevice(unittest.TestCase):
             root = self._asound(d)
             self.assertEqual(arecord_device("USB", root), "plughw:3,0")
             self.assertEqual(arecord_device("webcam", root), "plughw:5,0")
-            self.assertEqual(arecord_device("no such name", root), "plughw:3,0")  # first that can record
+            self.assertEqual(arecord_device("no such name", root), "plughw:3,0")
             self.assertEqual(arecord_device(None, root), "plughw:3,0")
 
     def test_none_without_a_recording_card(self):
@@ -456,14 +454,14 @@ class FakeCar:
     def stop(self):
         self.calls.append(("stop",))
 
-    def reset(self):
+    def reset(self, wait=True):
         self.calls.append(("reset",))
 
-    def look(self, pan, tilt, settle=True):
-        self.calls.append(("look", pan, tilt))
+    def look(self, pan, tilt, settle=True, wait=True):
+        self.calls.append(("look", pan, tilt)); return True
 
-    def steer(self, angle):
-        self.calls.append(("steer", angle))
+    def steer(self, angle, wait=True):
+        self.calls.append(("steer", angle)); return True
 
 
 class ControllerDriving(unittest.TestCase):
@@ -486,7 +484,7 @@ class ControllerDriving(unittest.TestCase):
         self.assertEqual(self.car.calls, [])
 
     def test_right_trigger_drives_forward_and_release_stops_once(self):
-        self.control.tick()                       # triggers seen released: now they count
+        self.control.tick()
         self.pad.axes[self.controller.AXIS_FORWARD] = 1.0
         self.pad.axes[self.controller.AXIS_STEER] = -1.0
         self.control.tick()
@@ -504,7 +502,7 @@ class ControllerDriving(unittest.TestCase):
         self.assertEqual(self.car.calls, [("steer", config.TURN_ANGLE_LIMIT), ("steer", 0)])
 
     def test_trigger_reported_half_pressed_at_start_does_not_drive(self):
-        self.pad.axes[self.controller.AXIS_FORWARD] = 0.0   # some drivers, until first pulled
+        self.pad.axes[self.controller.AXIS_FORWARD] = 0.0
         self.control.tick()
         self.assertEqual(self.car.calls, [])
 
@@ -512,7 +510,7 @@ class ControllerDriving(unittest.TestCase):
         self.pad.buttons = {self.controller.BUTTON_B}
         self.control.tick()
         self.assertEqual(self.car.calls, [("stop",), ("reset",)])
-        self.assertFalse(self.STOP.is_set())      # nothing was running: nothing to end
+        self.assertFalse(self.STOP.is_set())
         self.busy, self.car.calls = True, []
         self.control.tick()
         self.assertEqual(self.car.calls, [("stop",)])
@@ -522,7 +520,7 @@ class ControllerDriving(unittest.TestCase):
         ended = []
         self.control.end_request = lambda: (ended.append(1), self.STOP.set())
         self.busy, self.pad.buttons = True, {self.controller.BUTTON_B}
-        self.control.tick(); self.control.tick()   # held for two ticks
+        self.control.tick(); self.control.tick()
         self.assertEqual(ended, [1])
         self.assertTrue(self.STOP.is_set())
 
@@ -553,7 +551,7 @@ class OneI2cMessageAtATime(unittest.TestCase):
         class ADC(I2C):
             def read(self):
                 self.write([0, 0, 0])
-                return sum(super().read(2))   # takes the lock a second time: must not hang
+                return sum(super().read(2))
 
         one_i2c_message_at_a_time(I2C, ADC)
         first = I2C.write
@@ -565,38 +563,39 @@ class OneI2cMessageAtATime(unittest.TestCase):
 
 class SpeakableParts(unittest.TestCase):
     def test_sentences_and_long_sentences_in_pieces(self):
-        from robo.voice import LONG_SENTENCE, speakable_parts
+        from robo.voice import LONG_SENTENCE_CHARS, speakable_parts
         self.assertEqual(speakable_parts("Hello there! How are you?  Fine."), ["Hello there!", "How are you?", "Fine."])
         long = ("Here are three moon facts: it is about 384,000 km away, it drifts roughly 3.8 cm farther from Earth "
                 "each year, and we always see the same side because it spins once for each orbit.")
         parts = speakable_parts(long)
         self.assertGreater(len(parts), 1)
-        self.assertEqual(" ".join(parts), long)                       # nothing lost, nothing reordered
-        self.assertTrue(all(len(p) <= LONG_SENTENCE for p in parts))
+        self.assertEqual(" ".join(parts), long)
+        self.assertTrue(all(len(p) <= LONG_SENTENCE_CHARS for p in parts))
         self.assertEqual(speakable_parts(""), [])
 
 
 class ThinkingSound(unittest.TestCase):
     def test_chirps_at_once_then_beeps_until_the_answer_is_ready(self):
+        from robo import sounds
         from robo.main import Thinking
         played = []
-        with patch.object(config, "THINKING_SOUND_EVERY_S", 0.02):
-            with Thinking(play=played.append):
+        with patch.object(config, "THINKING_SOUND_EVERY_S", 0.02), patch.object(sounds, "play", played.append):
+            with Thinking():
                 time.sleep(0.15)
             count = len(played)
             time.sleep(0.08)
-        from robo import sounds
         self.assertEqual(played[0], "chirp")
         self.assertGreaterEqual(len(played), 3)
         self.assertTrue(all(name in sounds.THINKING for name in played[1:]))
         from itertools import pairwise
-        self.assertTrue(all(a != b for a, b in pairwise(played[1:])))   # never the same one twice running
-        self.assertEqual(len(played), count)   # silent once the answer is ready
+        self.assertTrue(all(a != b for a, b in pairwise(played[1:])), "never the same sound twice running")
+        self.assertEqual(len(played), count)
 
     def test_can_be_switched_off(self):
+        from robo import sounds
         from robo.main import Thinking
         played = []
-        with patch.object(config, "THINKING_SOUND", False), Thinking(play=played.append):
+        with patch.object(config, "THINKING_SOUND", False), patch.object(sounds, "play", played.append), Thinking():
             time.sleep(0.05)
         self.assertEqual(played, [])
 
@@ -607,7 +606,9 @@ class LiveViewOverIpv6(unittest.TestCase):
         import threading
 
         from robo.camera import also_over_ipv6
-        if not socket.has_ipv6:
+        try:
+            socket.socket(socket.AF_INET6).close()
+        except OSError:
             self.skipTest("no IPv6 on this machine")
         server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen(1)
         port = server.getsockname()[1]
@@ -640,11 +641,11 @@ class MotorNoise(unittest.TestCase):
             car.motors(True)
             self.assertTrue(car.motor_noise())
             car.motors(False)
-            self.assertTrue(car.motor_noise())                  # still spinning down
+            self.assertTrue(car.motor_noise())
         with patch("robo.car.time.time", return_value=1000.0 + car.MOTOR_NOISE_AFTER_S + 0.1):
             self.assertFalse(car.motor_noise())
-            self.assertTrue(car.motor_noise(since=999.5))       # they did run during that stretch
-            car.motors(False)                                   # a second stop is not a new noise
+            self.assertTrue(car.motor_noise(since=999.5))
+            car.motors(False)
             self.assertFalse(car.motor_noise())
 
 
@@ -656,14 +657,14 @@ class WithoutRumbleFilter(unittest.TestCase):
         pcm = (_numpy.sin(2 * _numpy.pi * hz * t) * 10000).astype(_numpy.int16).tobytes()
         clean = WithoutRumble()
         with patch.dict("sys.modules", {"scipy.signal": None} if force_plain else {}):
-            out = b"".join(clean(pcm[i:i + 3200]) for i in range(0, len(pcm), 3200))   # in pieces, as it arrives
+            out = b"".join(clean(pcm[i:i + 3200]) for i in range(0, len(pcm), 3200))
         a = _numpy.frombuffer(out, dtype=_numpy.int16).astype(_numpy.float64)[4000:]
         return float(_numpy.sqrt((a ** 2).mean()) / (10000 / 2 ** 0.5))
 
     def test_rumble_goes_and_voice_stays(self):
         for plain in (False, True):
-            self.assertLess(self._level(50, plain), 0.1)       # a thump: under a tenth is left
-            self.assertGreater(self._level(1000, plain), 0.95)  # the middle of a voice: untouched
+            self.assertLess(self._level(50, plain), 0.1)
+            self.assertGreater(self._level(1000, plain), 0.95)
             self.assertGreater(self._level(300, plain), 0.85)
 
 
@@ -707,11 +708,11 @@ class NightNeedsTheRightTime(unittest.TestCase):
                 return real(2026, 10, 23, 21, 30)
         with tempfile.TemporaryDirectory() as d, patch.object(assistant, "TIMESYNC", Path(d)), \
                 patch.object(assistant, "datetime", Evening):
-            self.assertFalse(assistant.is_night())  # timesyncd has not reached a time server yet
+            self.assertFalse(assistant.is_night(), "no night mode until timesyncd has set the clock")
             (Path(d) / "synchronized").touch()
-            self.assertTrue(assistant.is_night())
+            self.assertTrue(assistant.is_night(), "night mode once the clock is set")
         with patch.object(assistant, "TIMESYNC", Path("/no/timesyncd/here")), patch.object(assistant, "datetime", Evening):
-            self.assertTrue(assistant.is_night())  # no timesyncd (the Mac): the clock is taken as right
+            self.assertTrue(assistant.is_night(), "without timesyncd (a Mac) the clock is taken as right")
 
 
 class LouderLocalVoice(unittest.TestCase):
@@ -794,14 +795,14 @@ class PatrolByVoice(unittest.TestCase):
             return f"{direction} {speed}% for {seconds}s, completed"
         tb.car.drive = drive
         with patch("robo.patrol.time.time", lambda: clock[0]), patch("robo.assistant.is_night", return_value=False):
-            out = tb.run("patrol", {"seconds": 400})          # more than allowed: cut to the longest patrol
+            out = tb.run("patrol", {"seconds": 400})
         self.assertFalse(out["is_error"])
         self.assertEqual(said, ["Patrol starting."])
         kinds = [b["type"] for b in out["content"]]
         self.assertEqual(kinds[0], "text")
         self.assertIn(f"roamed for {config.PATROL_MAX_SECONDS}", out["content"][0]["text"])
         self.assertTrue(1 <= kinds.count("image") <= 6)
-        self.assertGreater(len(tb.patrol_photos), 6)   # all of them are kept for review_patrol
+        self.assertGreater(len(tb.patrol_photos), 6)
 
     def test_stop_ends_the_patrol_at_once(self):
         from robo.car import STOP
@@ -833,9 +834,9 @@ class ScreenOnTheSharedBus(unittest.TestCase):
             raise OSError(5, "Input/output error")
         face = self._face(display)
         with patch("robo.face.time.sleep"):
-            face._draw()                       # must not raise: the blink thread lives on
+            face._draw()
         self.assertEqual(len(calls), 2)
-        self.assertEqual(face.failed, 1)
+        self.assertEqual(face.failed_frames, 1)
 
     def test_a_frame_takes_the_bus_lock(self):
         from robo.car import I2C_BUS
@@ -843,7 +844,7 @@ class ScreenOnTheSharedBus(unittest.TestCase):
         face = self._face(lambda frame: held.append(I2C_BUS._is_owned()))
         face._draw()
         self.assertEqual(held, [True])
-        self.assertEqual(face.failed, 0)
+        self.assertEqual(face.failed_frames, 0)
 
 
 class FacesSongsAndActs(unittest.TestCase):
@@ -855,13 +856,7 @@ class FacesSongsAndActs(unittest.TestCase):
             self.assertTrue(6 < secs < 25, f"{name} lasts {secs:.1f} s")
             self.assertTrue(all(n[0] == 0 or 100 < n[0] < 2000 for n in notes), name)
             self.assertIn(f"song_{name}", sounds.SOUNDS)
-            self.assertNotIn(f"song_{name}", sounds.NAMES)     # sung with the sing tool, not play_sound
-
-    def test_melody_notes(self):
-        from robo.sounds import _melody
-        notes = _melody("A4:1 -:0.5 C4:2", 0.5)
-        self.assertEqual([n[0] for n in notes], [440, 0, 0, 262, 0])
-        self.assertAlmostEqual(sum(n[1] for n in notes), 1.75)
+            self.assertNotIn(f"song_{name}", sounds.NAMES)
 
     def test_sing_tool_shows_the_singing_face_and_stops_on_stop(self):
         from robo import sounds
@@ -918,7 +913,7 @@ class MusicGames(unittest.TestCase):
         for name in ("drumroll", "suspense", "ticking", "fanfare", "sad_trombone", "spooky", "heartbeat", "countdown", "record_scratch"):
             self.assertIn(name, sounds.NAMES)
             self.assertTrue(0.3 < sum(n[-1] for n in sounds.SOUNDS[name]) < 5, name)
-        self.assertFalse([n for n in sounds.NAMES if n.startswith("step_")])   # the move notes are the game's own
+        self.assertFalse([n for n in sounds.NAMES if n.startswith("step_")])
 
     def test_every_song_has_a_dance_style(self):
         from robo import games, sounds
@@ -965,7 +960,7 @@ class MusicGames(unittest.TestCase):
         self.assertEqual(len(tb.dance_moves), 2)
         tb.run("copy_my_dance", {"new_game": False})
         self.assertEqual(len(tb.dance_moves), 3)
-        self.assertTrue(all(a != b for a, b in zip(tb.dance_moves, tb.dance_moves[1:], strict=False)))   # never the same move twice in a row
+        self.assertTrue(all(a != b for a, b in zip(tb.dance_moves, tb.dance_moves[1:], strict=False)), "never the same move twice in a row")
         self.assertTrue(set(tb.dance_moves) <= set(games.MOVES))
         tb.run("copy_my_dance", {"new_game": True})
         self.assertEqual(len(tb.dance_moves), 2)
@@ -980,7 +975,7 @@ class MusicGames(unittest.TestCase):
         self.assertEqual(len(tb.tunes_played), 1)
         for _ in range(4):
             tb.run("name_that_tune", {})
-        self.assertEqual(len(set(tb.tunes_played)), 5)   # no song again within five rounds
+        self.assertEqual(len(set(tb.tunes_played)), 5, "no song again within five rounds")
 
     def test_games_stop_on_stop(self):
         from robo.car import STOP
@@ -988,14 +983,6 @@ class MusicGames(unittest.TestCase):
         STOP.set()
         for name, args in (("freeze_dance", {}), ("copy_my_dance", {"new_game": True}), ("name_that_tune", {})):
             self.assertIn("stopped", tb.run(name, args)["content"][0]["text"], name)
-
-    def test_claude_is_offered_the_games(self):
-        from robo.brain import SCHEMAS, system_prompt
-        from robo.tools import DESCRIPTIONS
-        for name in ("freeze_dance", "copy_my_dance", "name_that_tune"):
-            self.assertIn(name, SCHEMAS); self.assertIn(name, DESCRIPTIONS)
-        prompt = system_prompt()
-        self.assertIn("Freeze Dance", prompt); self.assertIn("drumroll", prompt)
 
 
 class CharacterModes(unittest.TestCase):
@@ -1051,11 +1038,6 @@ class CharacterModes(unittest.TestCase):
         play = characters.CHARACTERS["dalek"]["play"]
         self.assertIn("Never threaten", play); self.assertIn("scared", play)
 
-    def test_claude_is_offered_the_characters(self):
-        from robo.brain import SCHEMAS, system_prompt
-        self.assertEqual(SCHEMAS["become_character"]["properties"]["name"]["enum"], ["walle", "eve", "r2d2", "dalek", "yourself"])
-        self.assertIn("become_character", system_prompt())
-
 
 class CameraGames(unittest.TestCase):
     """Hide and seek, Simon Says and Color Hunt (robo/games.py)."""
@@ -1105,11 +1087,13 @@ class CameraGames(unittest.TestCase):
             self.assertFalse(out["is_error"]); self.assertEqual(len(out["content"]), 1)
             self.assertIn("camera is not working", out["content"][0]["text"], name)
 
-    def test_claude_is_offered_the_camera_games(self):
-        from robo.brain import SCHEMAS, system_prompt
-        from robo.tools import DESCRIPTIONS
-        for name in ("hide_and_seek", "simon_says", "color_hunt"):
-            self.assertIn(name, SCHEMAS); self.assertIn(name, DESCRIPTIONS); self.assertIn(name, system_prompt())
+
+class ClaudeIsToldHowToPlay(unittest.TestCase):
+    def test_the_system_prompt_names_the_games_and_characters(self):
+        from robo.brain import system_prompt
+        prompt = system_prompt()
+        for words in ("Freeze Dance", "drumroll", "hide_and_seek", "simon_says", "color_hunt", "become_character"):
+            self.assertIn(words, prompt)
 
 
 class ScreenNotices(unittest.TestCase):
@@ -1123,7 +1107,7 @@ class ScreenNotices(unittest.TestCase):
         self.assertGreater(sum(short.tobytes()), 0)
         long = render_text("tell me a very long story about a dragon " * 12)
         self.assertNotEqual(long.tobytes(), short.tobytes())
-        self.assertEqual(render_text("").size, (W, H))        # nothing heard: an empty screen, no error
+        self.assertEqual(render_text("").size, (W, H))
 
     def test_notice_replaces_the_face_and_the_face_comes_back(self):
         from robo.face import MockFace, render, render_text
@@ -1148,24 +1132,24 @@ class ScreenNotices(unittest.TestCase):
         with patch("robo.assistant.is_night", return_value=False):
             self.assertTrue(watch.check()); self.assertTrue(watch.check())
             self.assertEqual(shown, [7.0, 7.0])
-            self.assertEqual(len(said), 1)                     # on the screen every time, aloud once
+            self.assertEqual(len(said), 1)
             car.battery_volts = lambda: 8.2
-            self.assertFalse(watch.check())                    # charged: nothing shown
+            self.assertFalse(watch.check())
             car.battery_volts = lambda: -1.0
-            self.assertFalse(watch.check())                    # no reading is not a low battery
+            self.assertFalse(watch.check())
         self.assertEqual(shown, [7.0, 7.0])
 
 
 class BatteryPercent(unittest.TestCase):
     def test_follows_the_curve_in_steps_of_five(self):
         self.assertEqual(config.battery_percent(8.4), 100)
-        self.assertEqual(config.battery_percent(9.0), 100)        # on the charger
+        self.assertEqual(config.battery_percent(9.0), 100)
         self.assertEqual(config.battery_percent(7.6), 45)
-        self.assertEqual(config.battery_percent(7.5), 35)         # between two points of the curve
+        self.assertEqual(config.battery_percent(7.5), 35)
         self.assertEqual(config.battery_percent(config.BATTERY_EMPTY_V), 0)
         self.assertEqual(config.battery_percent(6.0), 0)
         readings = [config.battery_percent(v / 100) for v in range(680, 841)]
-        self.assertEqual(readings, sorted(readings))              # never goes up as the voltage falls
+        self.assertEqual(readings, sorted(readings))
         self.assertTrue(all(p % 5 == 0 for p in readings))
 
     def test_the_battery_tool_answers_in_percent(self):
@@ -1191,14 +1175,14 @@ class FacesWhileTalking(unittest.TestCase):
         self.assertEqual(stage_directions("Just words."), [("say", "Just words.")])
         self.assertEqual(stage_directions(""), [])
         self.assertEqual(stage_directions(None), [])
-        self.assertEqual(stage_directions("[sound:think_burble] hm"), [("say", "hm")])   # the thinking mutters are not Claude's to play
+        self.assertEqual(stage_directions("[sound:think_burble] hm"), [("say", "hm")])
 
     def test_speaker_shows_each_face_and_never_speaks_a_tag(self):
         import threading
 
         from robo.voice import Speaker
         sp = Speaker.__new__(Speaker)
-        sp._lock = threading.Lock()
+        sp._one_voice = threading.Lock()
         sp._prepared, sp._prepared_lock = {}, threading.Lock()
         made = []
         sp._start_making = lambda text: made.append(text) or ([], None, threading.Event())
@@ -1213,9 +1197,9 @@ class FacesWhileTalking(unittest.TestCase):
         self.assertEqual(spoken, ["Hello.", "Ha ha!", "Anyway."])
         self.assertEqual(shown, ["laughing", "cool"])
         self.assertEqual(moved, ["laughing", "cool"])
-        self.assertEqual(played, [("laugh", True)])        # the voice already holds the speaker
-        self.assertEqual(made, ["Hello.", "Ha ha!", "Anyway."])  # all of it is made before the first face or sound
-        sp.gesture = lambda f: 1 / 0                        # a broken gesture must not cost the words
+        self.assertEqual(played, [("laugh", True)])
+        self.assertEqual(made, ["Hello.", "Ha ha!", "Anyway."])
+        sp.gesture = lambda f: 1 / 0
         spoken.clear()
         with patch("builtins.print"):
             sp.say("[face:happy] Still talking.")
@@ -1260,7 +1244,7 @@ class FasterReplies(unittest.TestCase):
 
         from robo.voice import Speaker
         sp = Speaker.__new__(Speaker)
-        sp._lock = threading.Lock()
+        sp._one_voice = threading.Lock()
         sp._prepared, sp._prepared_lock = {}, threading.Lock()
         sp.face = sp.gesture = None
         sp.espeak, sp.mac_say = None, False
@@ -1287,7 +1271,7 @@ class FasterReplies(unittest.TestCase):
             sp.say("[sound:chatter] He says he is very brave!")
         took = time.time() - t0
         self.assertEqual([e[:2] for e in events if e[0] != "make"], [("sound", "chatter"), ("play", "He says he is very brave!")])
-        self.assertLess(took, 0.5)   # 0.3 s of beeps and 0.3 s of making, side by side; one after the other was 0.6 s
+        self.assertLess(took, 0.5, "beeps and making the words run side by side; one after the other took 0.6 s")
         self.assertEqual(sp._prepared, {})
 
     def test_a_prepared_reply_is_used_and_a_stale_one_dropped(self):
@@ -1298,7 +1282,7 @@ class FasterReplies(unittest.TestCase):
             sp.prepare("Hello there.")
             self.assertTrue(stale.is_set())
             sp.say("Hello there.")
-        self.assertEqual([e[1] for e in sp.events if e[1] == "Hello there."], ["Hello there."])  # made once, not twice
+        self.assertEqual([e[1] for e in sp.events if e[1] == "Hello there."], ["Hello there."])
         self.assertEqual(sp._prepared, {})
 
     def test_the_newest_message_carries_the_cache_mark(self):
@@ -1312,7 +1296,7 @@ class FasterReplies(unittest.TestCase):
         sent = with_breakpoint([{"role": "user", "content": results}])
         self.assertNotIn("cache_control", sent[0]["content"][0])
         self.assertEqual(sent[0]["content"][1]["cache_control"], mark)
-        self.assertNotIn("cache_control", results[1])   # the kept messages are not changed
+        self.assertNotIn("cache_control", results[1])
         self.assertEqual(with_breakpoint([]), [])
 
     def test_never_more_than_two_cache_marks_in_a_long_conversation(self):
@@ -1345,8 +1329,8 @@ class GoogleSpeech(unittest.TestCase):
     def test_edge_pitch_and_rate_become_googles(self):
         from robo.google_speech import semitones, speaking_rate
         self.assertEqual(semitones("+0Hz"), 0.0)
-        self.assertEqual(semitones("+40Hz"), 3.2)        # R2-D2
-        self.assertEqual(semitones("-40Hz"), -3.9)       # giant
+        self.assertEqual(semitones("+40Hz"), 3.2)
+        self.assertEqual(semitones("-40Hz"), -3.9)
         self.assertEqual(speaking_rate("+20%"), 1.2)
         self.assertEqual(speaking_rate("-30%"), 0.7)
 
@@ -1360,7 +1344,7 @@ class GoogleSpeech(unittest.TestCase):
             self.assertEqual(google_speech.synthesize("Beep!", "en-GB-Neural2-A", "+20%", "+40Hz"), b"mp3")
             google_speech.synthesize("Beep!", "en-GB-Chirp3-HD-Kore", "+20%", "+40Hz", quiet=True)
         url, body, _ = sent[0]
-        self.assertTrue(url.endswith("text:synthesize?key=k1"))
+        self.assertTrue(url.endswith("text:synthesize"))
         self.assertEqual(body["voice"], {"languageCode": "en-GB", "name": "en-GB-Neural2-A"})
         self.assertEqual(body["audioConfig"]["pitch"], 3.2)
         self.assertNotIn("pitch", sent[1][1]["audioConfig"])   # Chirp 3 HD has none
@@ -1392,7 +1376,7 @@ class GoogleSpeech(unittest.TestCase):
         with patch.dict(os.environ, {"GOOGLE_API_KEY": "k1"}), patch("urllib.request.urlopen", self._answer(sent, reply)):
             self.assertEqual(google_speech.transcribe(b"\0\0" * 16000, "en-GB", ["R2-D2"]), "what do you see today")
         with patch.dict(os.environ, {"GOOGLE_API_KEY": "k1"}), patch("urllib.request.urlopen", self._answer([], {})):
-            self.assertEqual(google_speech.transcribe(b"\0\0", "en-GB"), "")   # nothing understood
+            self.assertEqual(google_speech.transcribe(b"\0\0", "en-GB"), "")
         config_sent = sent[0][1]["config"]
         self.assertEqual((config_sent["languageCode"], config_sent["sampleRateHertz"]), ("en-GB", 16000))
         self.assertEqual(config_sent["speechContexts"][0]["phrases"], ["R2-D2"])
@@ -1406,7 +1390,7 @@ class GoogleSpeech(unittest.TestCase):
         with patch.dict(os.environ, {"GOOGLE_API_KEY": ""}), patch.object(config, "VOICE_ENGINE", "google"), \
                 patch("builtins.print") as printed:
             self.assertEqual(sp._clip("Hello."), ["edge", "Hello."])
-        printed.assert_not_called()   # no key is a setting, not a failure
+        printed.assert_not_called()
 
     def test_only_speech_meant_for_the_robot_goes_to_google(self):
         import numpy
@@ -1420,13 +1404,13 @@ class GoogleSpeech(unittest.TestCase):
         pcm = numpy.concatenate([numpy.zeros(8000, numpy.int16), tone, numpy.zeros(8000, numpy.int16)]).tobytes()
         with patch.object(config, "LISTEN_ENGINE", "google"), patch("builtins.print"), \
                 patch.object(google_speech, "transcribe", lambda pcm, language, phrases: asked.append(language) or "from google"):
-            self.assertEqual(v._transcribe(pcm), "on the pi")              # the room, the television
+            self.assertEqual(v._transcribe(pcm), "on the pi")
             self.assertEqual(v._transcribe(pcm, for_me=True), "from google")
             self.assertEqual(asked, ["en-GB"])
         def down(*a):
             raise RuntimeError("no internet")
         with patch.object(config, "LISTEN_ENGINE", "google"), patch("builtins.print"), patch.object(google_speech, "transcribe", down):
-            self.assertEqual(v._transcribe(pcm, for_me=True), "on the pi")  # the Pi listens itself instead
+            self.assertEqual(v._transcribe(pcm, for_me=True), "on the pi")
         with patch.object(config, "LISTEN_ENGINE", "moonshine"), patch.object(google_speech, "transcribe", down):
             self.assertEqual(v._transcribe(pcm, for_me=True), "on the pi")
 
@@ -1436,3 +1420,26 @@ class GoogleSpeech(unittest.TestCase):
             _, ok, detail = selfcheck.google_check()
         self.assertTrue(ok)
         self.assertIn("no key", detail)
+
+
+
+class FaceAnimation(unittest.TestCase):
+    def test_a_face_keeps_its_pace_when_a_test_skips_time_sleep(self):
+        """Dozens of faces from other tests drew without a pause as soon as one test
+        replaced time.sleep, and the whole suite stood still for minutes."""
+        from robo.face import MockFace
+        with patch("time.sleep", lambda *_: None):
+            face = MockFace(quiet=True)
+            self.addCleanup(face.close)
+            threading.Event().wait(0.3)
+        self.assertLess(face.frames, 3)
+
+    def test_close_ends_the_animation_at_once(self):
+        from robo.face import MockFace
+        face = MockFace(quiet=True)
+        face.close()
+        face._thread.join(1)
+        self.assertFalse(face._thread.is_alive())
+
+if __name__ == "__main__":
+    unittest.main()

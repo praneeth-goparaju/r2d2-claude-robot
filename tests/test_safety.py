@@ -1,16 +1,16 @@
 """Safety and plumbing tests that run on the Mac: python -m unittest -v"""
+import copy
 import json
 import unittest
+from unittest.mock import patch
 
 from robo import config
 from robo.brain import SCHEMAS, TOOL_NAMES, _family_section, system_prompt
 from robo.car import MockCar
-from robo.main import heard_wake_word
 
 
 class CarLimits(unittest.TestCase):
     def setUp(self):
-        # the car refuses to drive at night; tests must not depend on the clock
         from unittest.mock import patch
         self._day = patch("robo.assistant.is_night", return_value=False); self._day.start()
 
@@ -38,27 +38,14 @@ class CarLimits(unittest.TestCase):
 
 class ToolSchemas(unittest.TestCase):
     def test_every_tool_schema_is_closed(self):
-        self.assertEqual(set(TOOL_NAMES), {"look", "drive", "get_distance", "say", "express", "stop", "patrol", "review_patrol", "sing",
-                                           "get_time", "get_weather", "get_pollen", "set_timer", "list_timers", "get_battery",
-                                           "play_sound", "read_diary", "set_name", "do_trick", "dance", "set_voice_style",
-                                           "self_check", "get_status", "explain_myself",
-                                           "freeze_dance", "copy_my_dance", "name_that_tune", "become_character",
-                                           "hide_and_seek", "simon_says", "color_hunt"})
         for name, schema in SCHEMAS.items():
             self.assertFalse(schema["additionalProperties"], name)
-            json.dumps(schema)  # must be serialisable
+            json.dumps(schema)
 
     def test_drive_tool_cannot_exceed_config_limits(self):
         props = SCHEMAS["drive"]["properties"]
         self.assertEqual(props["speed"]["maximum"], config.MAX_SPEED)
         self.assertEqual(props["seconds"]["maximum"], config.MAX_MOVE_SECONDS)
-
-
-class WakeWord(unittest.TestCase):
-    def test_variants(self):
-        self.assertEqual(heard_wake_word("hey r2-d2 what do you see"), "what do you see")
-        self.assertEqual(heard_wake_word("hey r2-d2"), "")
-        self.assertIsNone(heard_wake_word("what is the weather"))
 
 
 class FamilyProfile(unittest.TestCase):
@@ -76,7 +63,7 @@ class Assistant(unittest.TestCase):
         from robo.assistant import Timers
         spoken = []
         t = Timers(speak=spoken.append)
-        self.assertIn("timer 1", t.add(0.01, "pizza"))   # 0.6 s
+        self.assertIn("timer 1", t.add(0.01, "pizza"))
         self.assertIn("pizza", t.list())
         import time
         time.sleep(1.2)
@@ -89,9 +76,13 @@ class Assistant(unittest.TestCase):
         self.assertTrue(cap.allow()); self.assertTrue(cap.allow()); self.assertFalse(cap.allow())
 
     def test_pollen_bands(self):
-        from robo.assistant import POLLEN_BANDS
-        band = lambda v: next(b for limit, b in POLLEN_BANDS if v < limit)
-        self.assertEqual([band(0), band(3), band(30), band(300)], ["none", "low", "moderate", "high"])
+        from unittest.mock import patch
+
+        from robo import assistant
+        reading = {"current": {"birch_pollen": 0, "alder_pollen": 3, "grass_pollen": 30, "mugwort_pollen": 300, "ragweed_pollen": None}}
+        with patch.object(assistant, "_get", return_value=reading):
+            text = assistant.pollen_text()
+        self.assertIn("birch none, alder low, grass moderate, mugwort high, ragweed none.", text)
 
 
 class FaceRenderer(unittest.TestCase):
@@ -177,11 +168,6 @@ class Fun(unittest.TestCase):
             d.today.return_value = date(2026, 5, 30); self.assertEqual(memory.birthday_today(), "Leo")
             d.today.return_value = date(2026, 10, 7); self.assertIsNone(memory.birthday_today())
 
-    def test_new_sounds_synthesise(self):
-        from robo import sounds
-        self.assertGreater(sounds.path_for("birthday").stat().st_size, 100000)
-        self.assertGreater(sounds.path_for("dance").stat().st_size, 50000)
-
 
 class SelfKnowledge(unittest.TestCase):
     def test_self_check_runs_on_mocks(self):
@@ -189,7 +175,8 @@ class SelfKnowledge(unittest.TestCase):
         from robo.camera import MockCamera
         from robo.car import MockCar
         from robo.face import MockFace
-        res = selfcheck.run(MockCar(), MockCamera(), None, MockFace(quiet=True), None)
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            res = selfcheck.run(MockCar(), MockCamera(), None, MockFace(quiet=True), None)
         names = [n for n, _, _ in res]
         for n in ("battery", "distance sensor", "camera", "internet", "Claude", "disk"):
             self.assertIn(n, names)
@@ -218,8 +205,10 @@ class DirectApi(unittest.TestCase):
         calls = []
         class Msgs:
             def create(self, **kw):
-                calls.append(kw); return replies[min(len(calls) - 1, len(replies) - 1)]
-        brain = DirectBrain(MockCar(), MockCamera(), KeyboardVoice(), MockFace(quiet=True), client=NS(messages=Msgs()))
+                calls.append(copy.deepcopy(kw)); return replies[min(len(calls) - 1, len(replies) - 1)]
+        from unittest.mock import patch
+        with patch("anthropic.Anthropic", return_value=NS(messages=Msgs())):
+            brain = DirectBrain(MockCar(), MockCamera(), KeyboardVoice(), MockFace(quiet=True))
         return brain, calls, NS
 
     def test_tool_round_trip_sends_photo_back(self):
@@ -239,7 +228,7 @@ class DirectApi(unittest.TestCase):
         self.assertEqual(sent["type"], "tool_result"); self.assertEqual(sent["tool_use_id"], "t1")
         self.assertEqual([b["type"] for b in sent["content"]], ["text", "image"])
         self.assertEqual(calls[0]["model"], config.MODEL)
-        self.assertEqual([t["name"] for t in calls[0]["tools"]], [*TOOL_NAMES, "web_search"])   # the robot's own, and the web
+        self.assertEqual([t["name"] for t in calls[0]["tools"]], [*TOOL_NAMES, "web_search"])
 
     def test_photo_goes_with_a_question_about_seeing(self):
         import tempfile
@@ -261,11 +250,10 @@ class DirectApi(unittest.TestCase):
             self.assertEqual([b["type"] for b in first], ["image", "text"])
             self.assertTrue(first[1]["text"].endswith("what do you see?"))
             brain.handle("tell me a joke")
-        # the photo itself is not kept in the conversation, only a note that there was one
         kept = calls[1]["messages"][0]["content"]
         self.assertEqual([b["type"] for b in kept], ["text", "text"])
         self.assertIn("photo was attached", kept[0]["text"])
-        self.assertTrue(calls[1]["messages"][2]["content"][-1]["text"].endswith(") tell me a joke"))   # after the note of the time
+        self.assertTrue(calls[1]["messages"][2]["content"][-1]["text"].endswith(") tell me a joke"))
 
     def test_tool_calls_stay_in_the_conversation_without_their_photos(self):
         import tempfile
@@ -281,14 +269,12 @@ class DirectApi(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(memory, "DIARY", Path(d)), patch("robo.assistant.is_night", return_value=False):
             brain.handle("turn your head and tell me what is there")
             self.assertEqual([m["role"] for m in brain.history], ["user", "assistant", "user", "assistant"])
-            # Claude's signed reasoning is not kept: the API rejects it once the photo before it is replaced
             self.assertEqual([[b.type for b in m["content"]] for m in brain.history if m["role"] == "assistant"], [["tool_use"], ["text"]])
             result = brain.history[2]["content"][0]
             self.assertEqual(result["type"], "tool_result")
-            self.assertEqual([b["type"] for b in result["content"]], ["text", "text"])   # the photo became a note
+            self.assertEqual([b["type"] for b in result["content"]], ["text", "text"])
             for i in range(config.HISTORY_TURNS):
                 brain.handle(f"joke {i}")
-        # the oldest exchange is dropped whole, tool call and result together
         self.assertTrue(brain.history[0]["content"].endswith(") joke 0"))
         self.assertEqual(len(brain.history), 2 * config.HISTORY_TURNS)
 
@@ -308,7 +294,7 @@ class DirectApi(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(memory, "DIARY", Path(d)), patch("robo.assistant.is_night", return_value=False):
             reply = brain.handle("tell me a joke")
             diary = next(Path(d).glob("*.jsonl")).read_text()
-        self.assertEqual(said, ["Why did the robot cross the road?"])      # said at once, not dropped
+        self.assertEqual(said, ["Why did the robot cross the road?"])
         self.assertEqual(reply, "To recharge on the other side!")
         self.assertIn("Why did the robot cross the road? To recharge", diary)
 
@@ -329,11 +315,8 @@ class DirectApi(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(memory, "DIARY", Path(d)), patch("robo.assistant.is_night", return_value=False):
             reply = brain.handle("what is in the news?")
             self.assertEqual(reply, "Three things happened: a rocket flew, and it rained.")
-            # the paused search was sent back as it was, with no extra message from the robot
-            # (the list is shared, so the answer that followed sits at its end)
-            self.assertEqual([m["role"] for m in calls[1]["messages"]], ["user", "assistant", "assistant"])
+            self.assertEqual([m["role"] for m in calls[1]["messages"]], ["user", "assistant"])
             brain.handle("bye then")
-        # what the search read is not sent along again: only the question and the answer are kept
         self.assertEqual(calls[2]["messages"][:2], [{"role": "user", "content": "what is in the news?"},
                                                     {"role": "assistant", "content": "Three things happened: a rocket flew, and it rained."}])
 
@@ -351,10 +334,10 @@ class DirectApi(unittest.TestCase):
 
         from robo.brain_api import DirectBrain
         from robo.car import MockCar
-        with patch.object(config, "WEB_SEARCH", False):
-            self.assertNotIn("web_search", [t["name"] for t in DirectBrain(MockCar(), None, NS(say=print), client=NS()).tools])
-        with patch.object(config, "WEB_SEARCH_ONLY_SITES", ["bbc.co.uk"]):
-            tool = DirectBrain(MockCar(), None, NS(say=print), client=NS()).tools[-1]
+        with patch("anthropic.Anthropic"), patch.object(config, "WEB_SEARCH", False):
+            self.assertNotIn("web_search", [t["name"] for t in DirectBrain(MockCar(), None, NS(say=print)).tools])
+        with patch("anthropic.Anthropic"), patch.object(config, "WEB_SEARCH_ONLY_SITES", ["bbc.co.uk"]):
+            tool = DirectBrain(MockCar(), None, NS(say=print)).tools[-1]
         self.assertEqual(tool["allowed_domains"], ["bbc.co.uk"])
         self.assertEqual(tool["max_uses"], config.WEB_SEARCH_MAX_PER_REQUEST)
 

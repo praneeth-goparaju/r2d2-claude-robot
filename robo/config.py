@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 
-# Identity
 NAME = "R2-D2"
 WAKE_WORDS = ["hey r2-d2", "r2-d2", "hey robot"]
 # The speech recognizer only knows dictionary words, so it never prints "r2-d2":
@@ -92,11 +91,6 @@ VOICE_RATE = "+5%"       # speaking speed, e.g. "-10%" slower
 VOICE_PITCH = "+0Hz"     # e.g. "+20Hz" for a lighter, more robot-toy sound
 CHARACTER = None         # the film robot being played (robo/characters.py), None for itself
 
-# Claude, through the Messages API (Agent SDK as the fallback), paid from the Max plan's monthly API credits.
-# claude-sonnet-5-5: the more capable model, about $2 in / $10 out per million
-# tokens. Timed from the Pi on six of the robot's usual requests it answered in
-# 1.9 s, against 1.8 s for "claude-haiku-5-5" ($0.10 in / $0.50 out, a twentieth
-# of the price). Put Haiku back here if the cost matters more than the answers.
 MODEL = "claude-sonnet-5-5"
 # The internet. With this on, Claude can search the web itself ("what is in the
 # news", "who won the match", "when does the pool open"). The search runs at
@@ -114,6 +108,7 @@ MAX_REPLY_TOKENS = 4096  # per Claude call; thinking counts too, so 1024 cut sto
 HISTORY_TURNS = 6        # spoken exchanges kept as context
 CLAUDE_TIMEOUT_S = 60    # one API call; the robot gives up and says so after this
 REQUEST_TIMEOUT_S = 120  # one whole spoken request through the Agent SDK
+TOOL_END_S = 15          # then a tool that is still running is given time to notice the stop
 
 # Where the robot lives, for weather and pollen (Open-Meteo, free, no key).
 # These are example values. Set your own in ~/.robo.env, which stays off git:
@@ -163,10 +158,14 @@ MAX_MOVE_SECONDS = 3.0
 PATROL_MAX_SECONDS = 45
 PATROL_SECONDS = 30
 STOP_DISTANCE_CM = 25    # forward motion halts below this
+# The distance sensor says the same for "nothing in range" and for "unplugged". After
+# this many readings in a row without any echo (about two moves) the car drives
+# forward only slowly and for one second at a time.
+NO_ECHO_READINGS_MAX = 60
+NO_ECHO_MAX_SPEED = 20
 # How far the front wheels turn to each side, in degrees at the steering servo.
-# SunFounder's library stops at 30. On this car that gave too small a turn, so
-# the robot's own limit is wider. If the steering servo buzzes or strains at the
-# end of a turn, it is pushing against its stop: lower this again.
+# If the steering servo buzzes or strains at the end of a turn, it is pushing
+# against its stop: lower this again.
 TURN_ANGLE_LIMIT = 40
 # SunFounder's own examples clamp the camera to ±35. Past the mount's stop a servo
 # stalls, cuts its power and snaps back to centre (PiCar-X FAQ Q3).
@@ -217,8 +216,7 @@ MIC_NAME = "USB"
 # the most it may be, so a measurement taken during talking cannot make the robot
 # deaf. The "listening" progress line shows the level in use.
 MIC_START_LEVEL_MAX = 1500
-# ...and the least. In a quiet room the measured level came out as 60, and then
-# every rustle started a recording and the robot was busy with those.
+# ...and the least.
 MIC_START_LEVEL_MIN = 150
 
 # The screen shows what the robot understood of a request, for this many seconds,
@@ -245,7 +243,9 @@ KEEP_TTS_FILES = 500     # newest cached voice clips in tts_cache/
 KEEP_DIARY_DAYS = 30     # newest daily diary files in diary/
 # What the microphone recorded, as sound files in recordings/, so a sentence the
 # robot got wrong can be played back (aplay recordings/<file>). 0 saves none.
-KEEP_RECORDINGS = 20
+# They hold everything said near the robot, not only what was said to it, so set
+# this to e.g. 20 only while you are looking for a mistake.
+KEEP_RECORDINGS = 0
 
 # While a request is being worked on the robot makes sounds: a chirp at once, so
 # the speaker knows it was heard and stops repeating the request, then R2-D2
@@ -256,7 +256,8 @@ THINKING_SOUND_EVERY_S = 1.2
 
 # Progress lines on the screen and in the log (journalctl -u robo -f): what was
 # heard, what Claude asked for, and how long each step took. Set to False for
-# only the robot's spoken lines.
+# only the robot's spoken lines. Words that were not said to the robot are never
+# written out, only how many there were.
 SHOW_PROGRESS = True
 
 
@@ -266,7 +267,6 @@ def log(part: str, text: str) -> None:
         print(f"{time.strftime('%H:%M:%S')} [{part}] {text}", flush=True)
 
 
-# Paths
 ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / "models"
 SNAPSHOT_DIR = ROOT / "snapshots"
@@ -294,7 +294,7 @@ def load_env_file() -> None:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]  # systemd strips quotes from this file; do the same
         if is_placeholder(value):
-            continue  # the setup script's example line, not a real value
+            continue
         os.environ.setdefault(key.strip(), value)
 
 

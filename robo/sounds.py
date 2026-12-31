@@ -11,7 +11,6 @@ import wave
 from . import config, memory
 
 RATE = 22050
-# name: list of (frequency Hz, seconds); 0 Hz is a pause
 SOUNDS = {
     "beep":   [(880, 0.12)],
     "boop":   [(440, 0.15)],
@@ -22,18 +21,14 @@ SOUNDS = {
     "think":  [(600, 0.06), (0, 0.06), (600, 0.06), (0, 0.06), (600, 0.06)],
     "alarm":  [(1000, 0.1), (0, 0.05)] * 4,
     "laugh":  [(700, 0.08), (0, 0.04), (650, 0.08), (0, 0.04), (600, 0.08), (0, 0.04), (550, 0.12)],
-    # a bouncy 4-second loop for dancing
     "dance":  [(523, 0.15), (659, 0.15), (784, 0.15), (659, 0.15), (523, 0.15), (659, 0.15), (784, 0.3),
                (698, 0.15), (784, 0.15), (880, 0.15), (784, 0.15), (698, 0.15), (659, 0.15), (587, 0.3),
                (523, 0.15), (659, 0.15), (784, 0.15), (1047, 0.3), (784, 0.15), (659, 0.15), (523, 0.45)],
-    # Happy Birthday, first two lines
     "birthday": [(392, 0.25), (392, 0.25), (440, 0.5), (392, 0.5), (523, 0.5), (494, 1.0), (0, 0.2),
                  (392, 0.25), (392, 0.25), (440, 0.5), (392, 0.5), (587, 0.5), (523, 1.0), (0, 0.2),
                  (392, 0.25), (392, 0.25), (784, 0.5), (659, 0.5), (523, 0.5), (494, 0.5), (440, 1.0), (0, 0.2),
                  (698, 0.25), (698, 0.25), (659, 0.5), (523, 0.5), (587, 0.5), (523, 1.0)],
 }
-# In the style of R2-D2: quick runs of short tones. Each step is its own little
-# blip, which gives the burbling sound; these are our own patterns, not recordings.
 def _run(start: int, end: int, steps: int, secs: float = 0.03) -> list:
     return [(round(start + (end - start) * i / (steps - 1)), secs) for i in range(steps)]
 
@@ -45,8 +40,6 @@ SOUNDS.update({
     "chatter":      [(f, 0.045) for f in (1800, 2400, 1300, 2900, 1600, 2200, 1100, 2700, 1500, 3100, 1900, 2500, 1200, 2800)],
 })
 
-# Dramatic sounds for games and stories, the same kind of plain tones: a drumroll
-# before a reveal, a "dun dun DUNN" when the music stops, a fanfare for a winner.
 SOUNDS.update({
     "drumroll":       [(f, 0.03) for f in (180, 210) * 25] + [(0, 0.05), (2600, 1900, 0.35)],
     "suspense":       [(196, 0.28), (0, 0.1), (233, 0.28), (0, 0.1), (185, 175, 1.1)],
@@ -59,10 +52,8 @@ SOUNDS.update({
     "record_scratch": [(1800, 300, 0.22), (0, 0.04), (1100, 250, 0.18)],
 })
 
-# For the character modes (robo/characters.py): sounds in the style of famous
-# film robots, made from our own tones like the rest, never taken from a film.
 SOUNDS.update({
-    "walle_call":    [(260, 430, 0.22), (430, 330, 0.18), (0, 0.08), (330, 720, 0.3), (720, 640, 0.25)],   # a wobbly "waa-lee"
+    "walle_call":    [(260, 430, 0.22), (430, 330, 0.18), (0, 0.08), (330, 720, 0.3), (720, 640, 0.25)],
     "eve_whoosh":    [(400, 2400, 0.45), (2400, 2000, 0.2), (0, 0.05), (2600, 0.08)],
     "power_up":      [*_run(200, 1400, 12, 0.05), (1400, 0.2)],
     "power_down":    [(1400, 150, 0.9)],
@@ -70,14 +61,9 @@ SOUNDS.update({
     "villain_laugh": [(170, 0.16), (0, 0.06), (155, 0.12), (0, 0.06), (140, 0.12), (0, 0.06), (130, 0.22), (130, 90, 0.45)],
 })
 
-NAMES = list(SOUNDS)   # the sounds Claude may ask for
+NAMES = list(SOUNDS)
 
 
-# What the robot mutters while it works on a request. R2-D2 talks in quick
-# blips that jump about in pitch, slides up and down, and trills between two
-# notes. A note written (from Hz, to Hz, seconds) slides. Each pattern below is
-# built from those three; again our own patterns, not recordings. They are
-# played by main.Thinking, one at random, and are not offered to Claude.
 def _blips(seed: int, count: int, low: int = 700, high: int = 3400) -> list:
     """Short blips at pitches that jump about, the same ones every time for a seed."""
     import random
@@ -108,10 +94,6 @@ THINKING = {
 SOUNDS.update(THINKING)
 
 
-# Songs the robot can sing ("R2-D2, sing Twinkle Twinkle"). All are traditional
-# tunes, or by composers dead for well over a century, so they are free to use.
-# Written as note names with a length in beats: "C4:1" is middle C for one beat,
-# "-:1" a rest. Played by play_song(), offered to Claude through the sing tool.
 _STEPS = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 
@@ -170,7 +152,7 @@ def path_for(name: str, quiet: bool = False):
     as the level 1.0 one. The day version follows SPEAKER_GAIN; its level is part
     of the file name, so changing the setting makes new files."""
     folder = memory.make_dir(config.ROOT / "sounds")
-    volume = 0.12 if quiet else min(0.95, 0.5 * config.SPEAKER_GAIN)  # 1.0 would be the loudest a WAV can hold
+    volume = 0.12 if quiet else min(0.95, 0.5 * config.SPEAKER_GAIN)
     p = folder / f"{name}{'-quiet' if quiet else f'-{round(volume * 100)}'}.wav"
     if not p.exists():
         _synth(SOUNDS[name], p, volume=volume)
@@ -192,8 +174,8 @@ def _synth(notes, path, volume: float = 0.5) -> None:
         n = int(RATE * secs)
         phase = 0.0
         for i in range(n):
-            env = min(1.0, i / (RATE * 0.01), (n - i) / (RATE * 0.02))  # soft attack and release
-            phase += 2 * math.pi * (start + (end - start) * i / n) / RATE  # the pitch now, added up: no clicks in a slide
+            env = min(1.0, i / (RATE * 0.01), (n - i) / (RATE * 0.02))
+            phase += 2 * math.pi * (start + (end - start) * i / n) / RATE
             v = 0.0 if start == 0 else volume * env * math.sin(phase)
             frames += struct.pack("<h", int(v * 32767))
     with wave.open(str(path), "wb") as w:
@@ -234,7 +216,7 @@ def enable_speaker() -> None:
         finally:
             if env and home is not None:
                 os.environ["HOME"] = home
-    except Exception as e:  # not on the Pi, or no HAT
+    except Exception as e:
         if shutil.which("aplay"):
             print(f"[sound] could not switch the speaker on: {e}")
 

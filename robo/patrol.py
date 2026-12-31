@@ -21,11 +21,10 @@ def roam(car, camera, seconds: float, photo_every: float = 5.0, mock: bool = Fal
                 car.look(0, 0)
                 try:
                     photos.append(camera.snapshot())
-                except Exception as e:  # patrol on without photos
+                except Exception as e:
                     print(f"no photo: {e}")
                 last_photo = time.time()
             result = car.drive("forward", 30, 1.5, random.choice([-15, 0, 0, 15]))
-            # battery, clock, or someone said stop: end the patrol
             if "refused" in result or "night" in result or "someone said stop" in result:
                 ended = result
                 break
@@ -35,7 +34,7 @@ def roam(car, camera, seconds: float, photo_every: float = 5.0, mock: bool = Fal
                 car.drive("backward", 30, 0.8, 0)
                 car.drive("forward", 30, 1.0, random.choice([-30, 30]))
             if mock:
-                car._distance = 120.0  # mock: pretend the way clears again
+                car._distance = 120.0
     finally:
         car.stop(); car.reset()
     report = (f"roamed for {time.time() - t0:.0f} s: {stretches} stretches forward, turned away from something "

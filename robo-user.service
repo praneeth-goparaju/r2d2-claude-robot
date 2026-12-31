@@ -24,6 +24,8 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=%h/robo-picarx
+# the log and the photos hold what the family said and did: only this user may read them
+UMask=0077
 # without this Python holds its output back and the log stays empty
 Environment=PYTHONUNBUFFERED=1
 # the sound service and the Wi-Fi need a moment after the login
@@ -34,6 +36,8 @@ ExecStartPre=-/usr/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0
 ExecStart=/usr/bin/python3 -u -m robo.main
 StandardOutput=truncate:/tmp/talk.log
 StandardError=inherit
+# the HAT keeps the motors at their last speed when the robot crashes or is killed; a reset cuts them off
+ExecStopPost=-/usr/bin/python3 -c "from robo.car import reset_hat_mcu; reset_hat_mcu()"
 Restart=on-failure
 RestartSec=5
 # "systemctl stop" sends this; the robot stops its motors on it

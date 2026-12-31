@@ -20,9 +20,13 @@ WorkingDirectory=/home/pi/robo-picarx
 Environment=HOME=/home/pi
 EnvironmentFile=-/home/pi/.robo.env
 Environment=PATH=/home/pi/.local/bin:/usr/local/bin:/usr/bin:/bin
+# the log and the photos hold what the family said and did: only this user may read them
+UMask=0077
 # without this Python holds its output back and journalctl stays empty
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -m robo.main
+# the HAT keeps the motors at their last speed when the robot crashes or is killed; a reset cuts them off
+ExecStopPost=-/usr/bin/python3 -c "from robo.car import reset_hat_mcu; reset_hat_mcu()"
 Restart=on-failure
 RestartSec=5
 

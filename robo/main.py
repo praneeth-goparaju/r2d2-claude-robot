@@ -8,9 +8,10 @@ from . import config, memory
 from .assistant import DailyCap
 from .brain import OfflineBrain, make_brain
 from .camera import make_camera
-from .car import BODY, STOP, exit_on_signals, make_car
+from .car import ONE_MOVE_AT_A_TIME, STOP, exit_on_signals, make_car
 from .face import make_face
-from .voice import make_voice
+from .tools import clear_stop
+from .voice import heard_wake_word, make_voice
 
 
 def parse_args(argv=None):
@@ -22,17 +23,6 @@ def parse_args(argv=None):
     p.add_argument("--button", action="store_true",
                    help="push-to-talk: wait for the button on Robot HAT pin D0 instead of a wake word")
     return p.parse_args(argv)
-
-
-def heard_wake_word(text: str) -> str | None:
-    """Return the request after the wake word, or None. Whole words only, longest
-    wake word first, so "hey robot, come here" gives "come here" (not "t, come here")
-    and "my robot toy" does not wake the robot at all."""
-    for w in sorted(config.WAKE_WORDS, key=len, reverse=True):
-        m = re.search(rf"\b{re.escape(w)}\b", text)
-        if m:
-            return text[m.end():].strip(" ,.!?")
-    return None
 
 
 def is_stop(text: str) -> bool:
@@ -69,8 +59,8 @@ class Ears:
     then quietly tries again every few seconds, so plugging one in just works."""
     RETRY_S = 10
 
-    def __init__(self, voice, sleep=time.sleep):
-        self.voice, self.sleep, self.deaf = voice, sleep, False
+    def __init__(self, voice):
+        self.voice, self.deaf = voice, False
 
     def listen(self, timeout: float | None = None) -> str:
         try:
@@ -80,10 +70,10 @@ class Ears:
                 print(f"[voice] cannot listen: {e}")
                 self.voice.say(getattr(self.voice, "cannot_hear", "I cannot hear anything. Please plug a USB microphone into me."))
                 self.deaf = True
-            self.sleep(self.RETRY_S)
+            time.sleep(self.RETRY_S)
             repick = getattr(self.voice, "pick_microphone", None)
             if repick:
-                repick()  # it may have been plugged in since
+                repick()
             return ""
         if self.deaf:
             self.deaf = False
@@ -102,7 +92,7 @@ class StopWatcher:
         self.threads: list[threading.Thread] = []
 
     def __enter__(self):
-        STOP.clear()
+        clear_stop(self.brain)
         self.active.set()
         jobs = []
         if hasattr(self.voice, "hear_stop"):
@@ -117,7 +107,7 @@ class StopWatcher:
     def __exit__(self, *exc):
         self.active.clear()
         for t in self.threads:
-            t.join(timeout=5)  # the microphone must be free before the next listen()
+            t.join(timeout=5)
         return False
 
     def _hit(self, why: str) -> None:
@@ -154,9 +144,7 @@ class Thinking:
     context manager around handle(); leaving it waits for the sound that is
     playing, so the answer does not start on top of it."""
 
-    def __init__(self, play=None):
-        from . import sounds
-        self.play = play or sounds.play
+    def __init__(self):
         self.done = threading.Event()
         self.thread = None
 
@@ -165,13 +153,12 @@ class Thinking:
 
         from . import sounds
         try:
-            self.play("chirp")
+            sounds.play("chirp")
             last = None
-            # a different mutter each time, with pauses of uneven length, like someone thinking aloud
             while not self.done.wait(config.THINKING_SOUND_EVERY_S * random.uniform(0.6, 1.2)):
                 last = random.choice([n for n in sounds.THINKING if n != last])
-                self.play(last)
-        except Exception as e:  # a sound that cannot be played must not end the request
+                sounds.play(last)
+        except Exception as e:
             print(f"[sounds] {e}")
 
     def __enter__(self):
@@ -195,9 +182,9 @@ def _make_button():
 
 def _wait_for_press(button) -> None:
     print("[button] waiting for press")
-    while button.value() == 1:   # pulled up, pressed reads 0
+    while button.value() == 1:
         time.sleep(0.05)
-    while button.value() == 0:   # wait for release so one press is one turn
+    while button.value() == 0:
         time.sleep(0.05)
 
 
@@ -206,16 +193,16 @@ class BatteryWatch:
     screen shows a battery with "Charge me!" every BATTERY_NOTICE_EVERY_S seconds,
     and the robot says once that it needs charging (not at night)."""
 
-    def __init__(self, car, face, voice, sleep=time.sleep):
-        self.car, self.face, self.voice, self.sleep = car, face, voice, sleep
+    def __init__(self, car, face, voice):
+        self.car, self.face, self.voice = car, face, voice
         self.said = False
 
     def check(self) -> bool:
         """One look at the battery. True when the notice was shown."""
         from .assistant import is_night
         volts = self.car.battery_volts()
-        if not 0 < volts < config.BATTERY_HUNGRY_V:   # fine, or no reading at all
-            self.said = self.said and volts < config.BATTERY_HUNGRY_V + 0.3   # charged again: may say it next time
+        if not 0 < volts < config.BATTERY_HUNGRY_V:
+            self.said = self.said and volts < config.BATTERY_HUNGRY_V + 0.3
             return False
         config.log("battery", f"{volts:.2f} V, below {config.BATTERY_HUNGRY_V} V: asking to be charged")
         self.face.show_battery(volts)
@@ -227,7 +214,7 @@ class BatteryWatch:
     def start(self) -> None:
         def loop():
             while True:
-                self.sleep(config.BATTERY_NOTICE_EVERY_S)
+                time.sleep(config.BATTERY_NOTICE_EVERY_S)
                 try:
                     self.check()
                 except Exception as e:
@@ -260,7 +247,7 @@ class Idle:
                     except Exception as e:
                         print(f"[idle] {e}")
                     continue
-                if not BODY.acquire(blocking=False):  # the brain is using the body
+                if not ONE_MOVE_AT_A_TIME.acquire(blocking=False):
                     continue
                 try:
                     if not self.busy:
@@ -269,65 +256,92 @@ class Idle:
                 except Exception as e:
                     print(f"[idle] {e}")
                 finally:
-                    BODY.release()
+                    ONE_MOVE_AT_A_TIME.release()
         threading.Thread(target=loop, daemon=True).start()
 
 
+def shut_down(car, camera, brain, face, ending: threading.Event, controller_thread) -> None:
+    """Nothing can stop the car once this program has ended, so the motors are stopped
+    first and again as the very last step, after everything that could move them."""
+    import signal
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)
+    STOP.set(); ending.set()
+    try:
+        car.stop()
+        if controller_thread is not None:
+            controller_thread.join(timeout=3)
+        for part in (brain, camera, face):
+            try:
+                if part is not None:
+                    part.close()
+            except Exception as e:
+                print(f"[main] closing: {e}")
+        car.reset(wait=False)
+    finally:
+        car.stop()
+
+
 def run(args) -> None:
-    exit_on_signals()  # systemctl stop must reach the finally below, which stops the motors
-    memory.restore_name()  # a renamed robot keeps its name after a restart
+    exit_on_signals()
+    memory.restore_name()
     from . import selfcheck, sounds
 
     def started(part: str, make):
-        t0 = time.monotonic()  # the clock jumps when the Pi gets the time from the internet
+        t0 = time.monotonic()
         made = make()
         config.log("start", f"{part} ready in {time.monotonic() - t0:.1f} s")
         return made
 
     selfcheck.log_computer()
     car = started("car", lambda: make_car(args.mock))
-    camera = started("camera", lambda: make_camera(args.mock))
-    voice = started("ears and voice", lambda: make_voice(args.keyboard))
-    face = make_face(args.mock)
-    car.face = face  # eyes follow the camera
-    voice.face = face  # mouth moves while talking
-    voice.speaker.gesture = car.gesture  # and the head moves to suit the face it puts on
+    camera = brain = face = controller_thread = None
+    ending = threading.Event()
     try:
-        brain = make_brain(car, camera, voice, face, mock_brain=args.mock_brain)
-    except Exception as e:  # keep running and say so, instead of a silent restart loop
-        print(f"[brain] could not start: {e}")
-        brain = OfflineBrain(str(e))
-    button = _make_button() if args.button and not args.mock else None
-    cap = DailyCap(config.MAX_TURNS_PER_DAY)
-    idle = Idle(car, face)
-    ears = Ears(voice)
-    if not args.mock:
-        BatteryWatch(car, face, voice).start()
-    if not args.mock:  # drive with the Xbox controller while the robot listens and talks
+        camera = started("camera", lambda: make_camera(args.mock))
+        voice = started("ears and voice", lambda: make_voice(args.keyboard))
+        face = make_face(args.mock)
+        car.face = face
+        voice.face = face
+        voice.speaker.gesture = car.gesture
+        try:
+            brain = make_brain(car, camera, voice, face, mock_brain=args.mock_brain)
+        except Exception as e:
+            print(f"[brain] could not start: {e}")
+            brain = OfflineBrain(str(e))
+        button = _make_button() if args.button and not args.mock else None
+        cap = DailyCap(config.MAX_TURNS_PER_DAY)
+        idle = Idle(car, face)
+        ears = Ears(voice)
+        if not args.mock:
+            BatteryWatch(car, face, voice).start()
+        if not args.mock:
 
-        def controller_used():
-            idle.last_activity = time.time()  # no looking around on its own while someone drives
+            def controller_used():
+                idle.last_activity = time.time()
 
-        def end_request():  # B on the controller: like a spoken "stop", Claude is asked to stop too
-            STOP.set()
-            interrupt = getattr(brain, "interrupt", None)
-            if interrupt:
-                interrupt()
+            def end_request():
+                STOP.set()
+                interrupt = getattr(brain, "interrupt", None)
+                if interrupt:
+                    interrupt()
 
-        from . import controller
-        controller.run_in_background(car, camera, busy=lambda: idle.busy, on_use=controller_used,
-                                     end_request=end_request)
+            from . import controller
+            toolbox = getattr(brain, "toolbox", None)
+            controller_thread = controller.run_in_background(
+                car, camera, busy=lambda: idle.busy or (toolbox is not None and toolbox.busy()), on_use=controller_used,
+                end_request=end_request, ending=ending)
 
-    awake_until = 0.0  # until then a sentence without the name is taken as a request too
-    asked_question = False  # the robot's last sentence was a question: a one-word answer counts
-    face.show("happy")
-    sounds.play("hello")
-    checks = started("self-check", lambda: selfcheck.run(car, camera, voice, face, brain))
-    print(selfcheck.text(checks))
-    selfcheck.log_computer()
-    bad = [n for n, ok, _ in checks if not ok]
-    voice.say(f"{config.NAME} is ready." if not bad else f"{config.NAME} is ready, but please check my " + " and ".join(bad) + ".")
-    try:
+        awake_until = 0.0
+        asked_question = False
+        face.show("happy")
+        sounds.play("hello")
+        checks = started("self-check", lambda: selfcheck.run(car, camera, voice, face, brain))
+        print(selfcheck.text(checks))
+        selfcheck.log_computer()
+        bad = [n for n, ok, _ in checks if not ok]
+        voice.say(f"{config.NAME} is ready." if not bad else f"{config.NAME} is ready, but please check my " + " and ".join(bad) + ".")
         while True:
             if button is not None:
                 _wait_for_press(button)
@@ -360,7 +374,7 @@ def run(args) -> None:
                         voice.say("Okay.")
                         continue
                     if len(text.split()) >= (1 if asked_question else 2):
-                        request = text  # still in conversation: no name needed
+                        request = text
                 if request is None:
                     config.log("wake", "my name was not in that, ignored")
                     continue
@@ -370,8 +384,10 @@ def run(args) -> None:
                     if not request:
                         continue
             if is_stop(request):
-                car.stop(); car.reset()
+                STOP.set()  # also ends a patrol that is still under way
+                car.stop(); car.reset(wait=False)
                 voice.say("Stopped.")
+                clear_stop(brain)
                 continue
             if not cap.allow():
                 voice.say("I have talked a lot today. Let's play again tomorrow.")
@@ -387,19 +403,19 @@ def run(args) -> None:
                 with StopWatcher(car, voice, button, brain), Thinking():
                     reply = brain.handle(request)
                     if hasattr(voice, "prepare") and not STOP.is_set():
-                        voice.prepare(reply)  # the words are made while the thinking sound ends
+                        voice.prepare(reply)
                 if STOP.is_set():
                     car.stop(); reply = "Okay, I stopped."
                 config.log("brain", f"answer ready after {time.monotonic() - t0:.1f} s in total")
                 voice.say(reply)
                 face.show("neutral", hold=None)
-            except Exception as e:  # one bad request must not end the robot
+            except Exception as e:
                 print(f"[main] request failed: {e!r}")
                 car.stop()
                 voice.say("Something went wrong with that. Ask me again?")
             finally:
                 idle.busy = False; idle.last_activity = time.time()
-                STOP.clear()  # a "stop" ends that request only; the controller can drive again
+                clear_stop(brain)
                 selfcheck.log_computer()
             if config.FOLLOW_UP_SECONDS and button is None and not (args.no_wake or args.keyboard):
                 asked_question = ends_with_question(reply)
@@ -412,7 +428,7 @@ def run(args) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        car.stop(); car.reset(); camera.close(); brain.close(); face.close()
+        shut_down(car, camera, brain, face, ending, controller_thread)
 
 
 if __name__ == "__main__":

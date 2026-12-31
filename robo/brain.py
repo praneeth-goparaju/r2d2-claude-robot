@@ -14,6 +14,8 @@ import threading
 from datetime import date
 
 from . import assistant, characters, config, explain, memory, sounds
+from .car import STOP, TRICKS
+from .face import EXPRESSIONS
 from .tools import DESCRIPTIONS, READ_ONLY, Toolbox
 
 SERVER = "robo"
@@ -27,7 +29,7 @@ def _family_section() -> str:
     try:
         import yaml
         fam = yaml.safe_load(path.read_text()) or {}
-    except Exception as e:  # a broken YAML file should not stop the robot
+    except Exception as e:
         return f"(family profile could not be read: {e})"
     lines = [f"You live in {fam.get('home', 'a family home')}. Languages spoken here: {', '.join(fam.get('languages', []))}.", "People:"]
     for p in fam.get("people", []):
@@ -160,6 +162,15 @@ How to act:
 - If someone asks whether you are okay, or something seems broken, call
   self_check and report plainly what works and what needs help. get_status
   gives your name, model, battery, turns today and timers.
+- Talking with children, the same in every character, story and game:
+  keep to what suits a five-year-old when you do not know who is asking. Do not
+  explain how to do dangerous things (fire, medicine, electricity, chemicals,
+  knives, climbing, going out alone); say it is one for a parent. When someone is
+  hurt, scared, lost or alone and unsure, say kindly to fetch a parent or
+  another grown-up now, before anything else. Never ask a child to keep a secret
+  from their parents. To someone you do not know, say nothing about the family:
+  no ages, birthdays, school or kindergarten, address, or where someone is and
+  when nobody is at home.
 - Your name can change. If a child wants to rename you, repeat the new name,
   ask "shall I be called that from now on?", and only after a clear yes call
   set_name. Then say: "From now on I am <name>. Say hey <name> to wake me."
@@ -174,7 +185,6 @@ def decorate(text: str) -> tuple[str, str | None]:
     """Add the night and birthday notes to a request. Returns (text, birthday person);
     the caller marks the birthday celebrated only once Claude has answered."""
     from datetime import datetime
-    # Claude has no clock: without this it takes "the latest" to mean the latest it knows of
     text = f"(now: {datetime.now():%A %d %B %Y, %H:%M}) {characters.note()}{text}"
     if assistant.is_night():
         text = f"(night mode, between {config.night_hours()}: one short soft sentence, no driving) {text}"
@@ -185,13 +195,8 @@ def decorate(text: str) -> tuple[str, str | None]:
         who = None
     return text, who
 
-from .car import TRICKS  # noqa: E402
-from .face import EXPRESSIONS  # noqa: E402
-
-# the faces Claude may ask for: all but the two the robot puts on by itself
 FACES = [e for e in EXPRESSIONS if e not in ("listening", "talking")]
 
-# JSON schemas for the tools. Limits come from config so Claude cannot exceed them.
 SCHEMAS: dict[str, dict] = {
     "look": {
         "type": "object",
@@ -372,8 +377,6 @@ class Brain:
             fut.cancel()
             raise TimeoutError from None
 
-    # Every tool is the same Toolbox method the direct-API brain uses; the blocking
-    # hardware call runs off the event loop.
     def _make_server(self):
         from claude_agent_sdk import ToolAnnotations, create_sdk_mcp_server, tool
 
@@ -398,12 +401,12 @@ class Brain:
             permission_mode="dontAsk",                  # anything not pre-approved is denied
             max_turns=config.MAX_TOOL_ROUNDS,
             cwd=str(config.SNAPSHOT_DIR),
+            setting_sources=[],                         # not the settings, hooks and MCP servers of whoever owns the Pi
+            strict_mcp_config=True,
         )
         memory.make_dir(config.SNAPSHOT_DIR)
         self.client = ClaudeSDKClient(options=options)
         await self.client.connect()
-        # The session is meant to last one day under one name; handle() starts a
-        # fresh one when either changes, so photos do not pile up in its context.
         self._session_key = (date.today(), config.NAME)
 
     async def _ask(self, text: str) -> str:
@@ -415,10 +418,15 @@ class Brain:
                 spoken += [b.text for b in message.content if isinstance(b, TextBlock)]
             elif isinstance(message, ResultMessage):
                 final = message
-        if final is not None and final.subtype != "success":
+        if final is None:
+            raise RuntimeError("Claude Code ended without an answer")
+        if final.is_error and final.subtype == "success":
+            # an expired login or a used-up limit arrives as a "successful" reply with the error as its text
+            raise RuntimeError(final.result or "Claude reported an error")
+        if final.subtype != "success":
             self.car.stop()
             return "I got stuck on that one. Let's try something else."
-        return (final.result if final and final.result else " ".join(spoken)).strip()
+        return (final.result or " ".join(spoken)).strip()
 
     def _fresh_session(self) -> None:
         if getattr(self, "_session_key", None) == (date.today(), config.NAME):
@@ -434,15 +442,17 @@ class Brain:
         """Run one spoken request through Claude. Returns the final spoken reply."""
         try:
             self._fresh_session()
+            self.toolbox.request_ended = False
             asked, who = decorate(text)
             reply = self._run(self._ask(asked), timeout=config.REQUEST_TIMEOUT_S)
         except TimeoutError:
-            self.car.stop(); self.interrupt()
             self._session_key = None  # reconnect next time: the cut-off turn's messages are still queued
+            self._end_tools()
             print("[brain] timed out")
             return "That took too long, so I stopped. Ask me again?"
         except Exception as e:
-            self.car.stop()
+            self._session_key = None  # reconnect next time: Claude Code itself may have ended
+            self._end_tools()
             print(f"[brain] error: {e}")
             return "Sorry, my brain hiccuped. Say that again?"
         try:
@@ -450,9 +460,19 @@ class Brain:
                 memory.mark_celebrated(who)
             self.toolbox.count_turn()
             memory.diary_add(text, reply)
-        except Exception as e:  # a full or read-only SD card must not swallow the answer
+        except Exception as e:
             print(f"[brain] could not save: {e}")
         return reply
+
+    def _end_tools(self) -> None:
+        """A tool runs on its own thread and goes on after a timeout or a crash: a patrol would drive on.
+        STOP ends it, and is cleared only when it has ended."""
+        already_stopping = STOP.is_set()
+        self.toolbox.request_ended = True
+        STOP.set(); self.car.stop(); self.interrupt()
+        if self.toolbox.wait_until_done(config.TOOL_END_S) and not already_stopping:
+            STOP.clear()
+        self.car.stop()
 
     def interrupt(self) -> None:
         """Ask Claude Code to stop the current turn (used by the stop watcher). Best effort."""

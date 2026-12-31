@@ -6,30 +6,28 @@ import random
 import time
 
 from . import config, sounds
-from .car import BODY, STOP
+from .car import STOP, body
 
 PAN, TILT = config.CAM_PAN_LIMIT, config.CAM_TILT_LIMIT
 
 
-# Dance steps, one call per beat (about twice a second); i counts the beats.
-def _sway(car, i):
-    car.look(15 if i % 2 else -15, 6, settle=False)
+def _sway(car, beat):
+    car.look(15 if beat % 2 else -15, 6, settle=False)
 
 
-def _bounce(car, i):
-    car.steer(15 if i % 2 else -15); car.look(0, 15 if i % 2 else -5, settle=False)
+def _bounce(car, beat):
+    car.steer(15 if beat % 2 else -15); car.look(0, 15 if beat % 2 else -5, settle=False)
 
 
-def _wiggle(car, i):
-    car.steer(25 if i % 2 else -25); car.look(25 if i % 4 < 2 else -25, 12 if i % 2 else -4, settle=False)
+def _wiggle(car, beat):
+    car.steer(25 if beat % 2 else -25); car.look(25 if beat % 4 < 2 else -25, 12 if beat % 2 else -4, settle=False)
 
 
-def _nod(car, i):
-    car.look(10 if i % 4 < 2 else -10, 12 if i % 2 else -4, settle=False)
+def _nod(car, beat):
+    car.look(10 if beat % 4 < 2 else -10, 12 if beat % 2 else -4, settle=False)
 
 
 STEPS = {"sway": _sway, "bounce": _bounce, "wiggle": _wiggle, "nod": _nod}
-# the way the robot dances to each song: slow songs sway, lively ones wiggle
 SONG_STYLE = {"twinkle_twinkle": "sway", "ode_to_joy": "nod", "frere_jacques": "sway",
               "mary_had_a_little_lamb": "bounce", "old_macdonald": "bounce", "row_your_boat": "sway",
               "jingle_bells": "wiggle", "london_bridge": "nod", "happy_birthday": "wiggle"}
@@ -39,24 +37,24 @@ def _straighten(car):
     car.steer(0); car.look(0, 0, settle=False)
 
 
-def _dance_to(car, face, song, max_seconds, z):
+def _dance_to(car, face, song, max_seconds, time_scale):
     """Play a song (or its start) and dance to it in its style. Returns False if
-    someone said stop. The caller holds BODY and the speaker."""
+    someone said stop. The caller holds the body and the speaker."""
     step, beat = STEPS[SONG_STYLE.get(song, "wiggle")], [0]
 
     def on_beat():
         step(car, beat[0]); beat[0] += 1
     if face: face.show("singing", hold=None); face.set_talking(True)
     try:
-        sounds.play_song(song, on_beat=on_beat, stop=STOP.is_set, max_seconds=max_seconds * z, speaker_is_ours=True)
+        sounds.play_song(song, on_beat=on_beat, stop=STOP.is_set, max_seconds=max_seconds * time_scale, speaker_is_ours=True)
     finally:
         if face: face.set_talking(False)
         _straighten(car)
     return not STOP.is_set()
 
 
-def _sound(name, fast):
-    if not fast:  # the mock and the tests stay silent
+def _sound(name, silent):
+    if not silent:
         sounds.play(name, speaker_is_ours=True)
 
 
@@ -64,19 +62,19 @@ def freeze_dance(car, camera, face, last_song=None, fast=False):
     """One round: dance to a random song, stop the music without warning, then
     take two photos a moment apart so Claude can see who kept moving.
     Returns (song, text, photos)."""
-    z = 0.02 if fast else 1.0
+    time_scale = 0.02 if fast else 1.0
     song = random.choice([s for s in sounds.SONGS if s != last_song])
     cut = random.uniform(4, min(12, sounds.song_seconds(song) - 1))
-    with BODY, sounds.ONE_AT_A_TIME:
-        if not _dance_to(car, face, song, cut, z):
+    with body(car), sounds.ONE_AT_A_TIME:
+        if not _dance_to(car, face, song, cut, time_scale):
             return song, "stopped: someone said stop", []
         car.look(0, 8, settle=False)
         if face: face.show("surprised", hold=None)
         _sound("record_scratch", fast)
         photos, problem = [], None
         try:
-            time.sleep(0.3 * z); photos.append(camera.snapshot())
-            _sound("suspense", fast)   # about two seconds of "dun dun DUNN" while they hold still
+            time.sleep(0.3 * time_scale); photos.append(camera.snapshot())
+            _sound("suspense", fast)
             photos.append(camera.snapshot())
         except Exception as e:
             problem = str(e)
@@ -89,8 +87,6 @@ def freeze_dance(car, camera, face, last_song=None, fast=False):
                   "is out. Only call someone out if the change is clear."), photos
 
 
-# Copy My Dance: each move has its own note, like the Simon memory game.
-# (pan, tilt, steer) positions held for a moment, then back to the middle.
 MOVES = {
     "nod":        (523, [(0, 20, 0), (0, -10, 0), (0, 20, 0)]),
     "shake":      (659, [(-30, 0, 0), (30, 0, 0), (-30, 0, 0)]),
@@ -100,20 +96,20 @@ MOVES = {
     "lean_left":  (587, [(-PAN, 10, -20)]),
     "lean_right": (440, [(PAN, 10, 20)]),
 }
-sounds.SOUNDS.update({f"step_{name}": [(hz, 0.4)] for name, (hz, _) in MOVES.items()})  # not offered to Claude
+sounds.SOUNDS.update({f"step_{name}": [(hz, 0.4)] for name, (hz, _) in MOVES.items()})
 LONGEST = 12
 
 
 def copy_my_dance(car, face, sequence: list, new_game: bool, fast=False) -> str:
     """Add one move to the sequence (two for a new game) and perform all of it,
     each move with its note. sequence is changed in place."""
-    z = 0.02 if fast else 1.0
+    time_scale = 0.02 if fast else 1.0
     starting = new_game or not sequence
     if starting:
         sequence.clear()
         sequence.append(random.choice(list(MOVES)))
     sequence.append(random.choice([m for m in MOVES if m != sequence[-1]]))
-    with BODY, sounds.ONE_AT_A_TIME:
+    with body(car), sounds.ONE_AT_A_TIME:
         if face: face.show("cool", hold=None)
         if starting:
             _sound("countdown", fast)
@@ -125,8 +121,8 @@ def copy_my_dance(car, face, sequence: list, new_game: bool, fast=False) -> str:
                 sounds.play_background(f"step_{name}")
             hold = 0.6 / len(MOVES[name][1])
             for pan, tilt, steer in MOVES[name][1]:
-                car.look(pan, tilt, settle=False); car.steer(steer); time.sleep(hold * z)
-            _straighten(car); time.sleep(0.3 * z)
+                car.look(pan, tilt, settle=False); car.steer(steer); time.sleep(hold * time_scale)
+            _straighten(car); time.sleep(0.3 * time_scale)
         if face: face.show("happy")
     moves = ", ".join(m.replace("_", " ") for m in sequence)
     if len(sequence) >= LONGEST:
@@ -139,15 +135,15 @@ def name_that_tune(car, face, recent: list, longer: bool, fast=False) -> tuple[s
     """Play the opening of a song and dance to it. longer replays the same song
     for longer, as a hint. recent (newest last) is changed in place.
     Returns (song, text)."""
-    z = 0.02 if fast else 1.0
+    time_scale = 0.02 if fast else 1.0
     if longer and recent:
         song, seconds = recent[-1], 10
     else:
         fresh = [s for s in sounds.SONGS if s not in recent[-4:]]
         song, seconds = random.choice(fresh), 5
         recent.append(song); del recent[:-6]
-    with BODY, sounds.ONE_AT_A_TIME:
-        if not _dance_to(car, face, song, seconds, z):
+    with body(car), sounds.ONE_AT_A_TIME:
+        if not _dance_to(car, face, song, seconds, time_scale):
             return song, "stopped: someone said stop"
         if face: face.show("thinking")
     title = song.replace("_", " ")
@@ -155,12 +151,12 @@ def name_that_tune(car, face, recent: list, longer: bool, fast=False) -> tuple[s
                   "to guess. When someone guesses, reveal it with [sound:drumroll] before the answer.")
 
 
-def _photos(camera, aims, car, z):
+def _photos(camera, aims, car, time_scale):
     """Photos at each (pan, tilt). Returns (photos, problem); problem is None if the camera worked."""
     photos = []
     try:
         for pan, tilt in aims:
-            car.look(pan, tilt, settle=False); time.sleep(0.4 * z)
+            car.look(pan, tilt, settle=False); time.sleep(0.4 * time_scale)
             photos.append(camera.snapshot())
     except Exception as e:
         return photos, str(e)
@@ -169,16 +165,15 @@ def _photos(camera, aims, car, z):
     return photos, None
 
 
-# Hide and seek: count with the head down, then look around for the hiders.
 def hide_and_seek(car, camera, face, phase: str, seconds: float = 20, fast=False):
     """phase "count": eyes shut and ticking for seconds. phase "seek": photos to
     the left, ahead and to the right. Returns (text, photos)."""
-    z = 0.02 if fast else 1.0
+    time_scale = 0.02 if fast else 1.0
     if phase == "count":
-        with BODY, sounds.ONE_AT_A_TIME:
+        with body(car), sounds.ONE_AT_A_TIME:
             if face: face.show("sleepy", hold=None)
             car.look(0, -TILT, settle=False)
-            end = time.time() + seconds * z
+            end = time.time() + seconds * time_scale
             while time.time() < end and not STOP.is_set():
                 if fast:
                     time.sleep(0.01)
@@ -190,9 +185,9 @@ def hide_and_seek(car, camera, face, phase: str, seconds: float = 20, fast=False
             return "stopped: someone said stop", []
         return (f"Counted {seconds:g} seconds with eyes shut. Say \"Ready or not, here I come!\", then call "
                 "hide_and_seek with phase seek."), []
-    with BODY:
+    with body(car):
         if face: face.show("confused", hold=None)
-        photos, problem = _photos(camera, ((-PAN, 5), (0, 5), (PAN, 5)), car, z)
+        photos, problem = _photos(camera, ((-PAN, 5), (0, 5), (PAN, 5)), car, time_scale)
         if face: face.show("thinking")
     if problem:
         return f"The camera is not working ({problem}). Ask the hiders to make a little noise instead, and guess where.", []
@@ -202,22 +197,21 @@ def hide_and_seek(car, camera, face, phase: str, seconds: float = 20, fast=False
             "someone who is not in a photo."), photos
 
 
-# Simon Says: the robot gives the order, then watches who obeys.
 def simon_says(car, camera, face, voice, command: str, simon: bool, fast=False):
     """Say the order (with "Simon says" in front when simon), give the players a
     moment, then take a photo. Returns (text, photos)."""
-    z = 0.02 if fast else 1.0
+    time_scale = 0.02 if fast else 1.0
     voice.say(("Simon says, " if simon else "") + command)
-    with BODY, sounds.ONE_AT_A_TIME:
+    with body(car), sounds.ONE_AT_A_TIME:
         if face: face.show("thinking", hold=None)
         if fast:
-            time.sleep(2.5 * z)
+            time.sleep(2.5 * time_scale)
         else:
-            _sound("ticking", fast)   # about four seconds to do it
+            _sound("ticking", fast)
         if STOP.is_set():
             _straighten(car)
             return "stopped: someone said stop", []
-        photos, problem = _photos(camera, ((0, 8),), car, z)
+        photos, problem = _photos(camera, ((0, 8),), car, time_scale)
         if face: face.show("happy")
     rule = (f"Simon said it, so anyone NOT doing \"{command}\" is out." if simon else
             f"Simon did NOT say it, so anyone who did \"{command}\" is out, and the ones who stayed still were clever.")
@@ -227,7 +221,6 @@ def simon_says(car, camera, face, voice, command: str, simon: bool, fast=False):
             "ones still in. Then give the next order, and mix in some without Simon says."), photos
 
 
-# Color hunt: "bring me something red!", then check it with the camera.
 COLORS = ["red", "blue", "green", "yellow", "orange", "purple", "pink", "white", "black", "brown"]
 
 
@@ -235,7 +228,7 @@ def color_hunt(car, camera, face, recent: list, check: bool, fast=False):
     """check False: pick a new colour (not one of the last few). check True: photo
     of what the players hold up. recent (newest last) is changed in place.
     Returns (text, photos)."""
-    z = 0.02 if fast else 1.0
+    time_scale = 0.02 if fast else 1.0
     if not check or not recent:
         color = random.choice([c for c in COLORS if c not in recent[-3:]])
         recent.append(color); del recent[:-5]
@@ -243,9 +236,9 @@ def color_hunt(car, camera, face, recent: list, check: bool, fast=False):
         return (f"The colour is {color}. Say \"Bring me something {color}!\" and that they have until the count of ten. "
                 "When they are back, call color_hunt with check true."), []
     color = recent[-1]
-    with BODY:
+    with body(car):
         if face: face.show("thinking", hold=None)
-        photos, problem = _photos(camera, ((0, 15),), car, z)
+        photos, problem = _photos(camera, ((0, 15),), car, time_scale)
         if face: face.show("happy")
     if problem:
         return f"They were to bring something {color}. The camera is not working ({problem}), so ask them to tell you what they found.", []

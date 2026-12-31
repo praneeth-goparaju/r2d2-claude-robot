@@ -1,5 +1,5 @@
 anthropic>=1.0            # direct Messages API brain (uses ANTHROPIC_API_KEY)
-claude-agent-sdk>=0.1     # fallback brain on the Claude Code login
+claude-agent-sdk>=0.2.205     # fallback brain on the Claude Code login
 vosk>=0.3.45
 # The better recognizer (LISTEN_ENGINE = "moonshine") is installed by setup_pi.sh, not
 # from here: its package lists numba and librosa, which only its file loader uses.

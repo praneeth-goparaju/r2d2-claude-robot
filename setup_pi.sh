@@ -68,7 +68,11 @@ for m in $VOSK_MODELS; do
   if [ ! -d "$m" ]; then
     rm -f "$m.zip"   # a download cut off by an earlier run
     wget -q "https://alphacephei.com/vosk/models/$m.zip"
-    unzip -q "$m.zip" && rm "$m.zip"
+    # unpacked aside first: a folder left half full by a full SD card would be taken for the finished model
+    rm -rf unpacking && mkdir unpacking
+    unzip -q "$m.zip" -d unpacking
+    mv "unpacking/$m" "$m"
+    rm -rf unpacking "$m.zip"
   fi
 done
 cd "$REPO"
@@ -93,7 +97,8 @@ if [ ! -f ~/.robo.env ]; then
   # Commented out on purpose: an example value would make the robot try a fake key
   # instead of falling back to the Claude Code login.
   echo "# ANTHROPIC_API_KEY=paste-the-key-from-your-Console-org-here" > ~/.robo.env
-  echo "# GOOGLE_API_KEY=paste-your-google-key-here   (optional: README, Google voice and ears)" >> ~/.robo.env
+  echo "# Optional, see Google voice and ears in the README:" >> ~/.robo.env
+  echo "# GOOGLE_API_KEY=paste-your-google-key-here" >> ~/.robo.env
   chmod 600 ~/.robo.env
 fi
 if ! grep -q '^ANTHROPIC_API_KEY=' ~/.robo.env; then

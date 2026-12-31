@@ -6,12 +6,10 @@ Camera head and steering only, so a character can arrive at night too."""
 import time
 
 from . import config, sounds
-from .car import BODY, STOP
+from .car import STOP, body
 
 PAN, TILT = config.CAM_PAN_LIMIT, config.CAM_TILT_LIMIT
 
-# name: who it is, the voice (edge-tts pitch, rate), the entrance face, the
-# entrance sounds, the entrance head moves (pan, tilt, seconds), how to play it
 CHARACTERS = {
     "walle": {
         "title": "WALL-E",
@@ -85,8 +83,8 @@ def become(car, face, name: str, fast: bool = False) -> str:
     c = CHARACTERS[name]
     config.CHARACTER = name
     config.VOICE_PITCH, config.VOICE_RATE = c["voice"]
-    z = 0.02 if fast else 1.0
-    with BODY:
+    time_scale = 0.02 if fast else 1.0
+    with body(car):
         if face: face.show(c["face"], hold=5.0)
         for which in c["sounds"]:
             _sound(which, fast)
@@ -95,7 +93,7 @@ def become(car, face, name: str, fast: bool = False) -> str:
         for pan, tilt, wait in c["moves"]:
             if STOP.is_set():
                 break
-            car.look(pan, tilt, settle=False); time.sleep(wait * z)
+            car.look(pan, tilt, settle=False); time.sleep(wait * time_scale)
         car.look(0, 0, settle=False); car.steer(0)
     return (f"you are now {c['title']} until someone asks you to be yourself again. "
             f"Greet them in character. {c['play']}")
@@ -107,8 +105,8 @@ def note() -> str:
     return f"(character mode: you are playing {c['title']}; stay in character) " if c else ""
 
 
-def _sound(name, fast):
-    if not fast:  # the mock and the tests stay silent
+def _sound(name, silent):
+    if not silent:
         try:
             sounds.play(name)
         except Exception as e:

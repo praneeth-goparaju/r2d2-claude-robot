@@ -88,6 +88,8 @@ def google_check() -> tuple[str, bool, str]:
         google_speech.key()
     except google_speech.NotAvailable:
         return ("Google speech", True, "no key, so the Microsoft voice and the Pi's own ears are used")
+    except RuntimeError as e:
+        return ("Google speech", False, str(e))
     try:
         google_speech.synthesize("All good.", config.GOOGLE_VOICE[config.LANGUAGE])
         return ("Google speech", True, f"key works, voice {config.GOOGLE_VOICE[config.LANGUAGE]}")
@@ -98,9 +100,12 @@ def google_check() -> tuple[str, bool, str]:
 def run(car=None, camera=None, voice=None, face=None, brain=None) -> list[tuple[str, bool, str]]:
     """Each entry: (what, ok, detail). Never raises; a failing check is a result."""
     out = []
-    # power
     if car is not None:
         v = car.battery_volts()
+        if v < 0 and hasattr(car, "recover_hat"):
+            fixed = car.recover_hat()
+            v = car.battery_volts()
+            if fixed: out.append(("Robot HAT", v >= 0, fixed))
         if v < 0: out.append(("battery", False, "no reading from the HAT"))
         else:
             hungry = v < config.BATTERY_HUNGRY_V
@@ -113,7 +118,6 @@ def run(car=None, camera=None, voice=None, face=None, brain=None) -> list[tuple[
         try:
             out.append(("edge sensor", True, "cliff" if car.cliff() else "floor under me"))
         except Exception as e: out.append(("edge sensor", False, str(e)))
-    # senses
     if camera is not None:
         try:
             n = len(camera.snapshot()); out.append(("camera", n > 1000, f"photo of {n // 1000} KB"))
@@ -139,7 +143,7 @@ def run(car=None, camera=None, voice=None, face=None, brain=None) -> list[tuple[
         ping = getattr(brain, "ping", None)
         if ping is None:
             out.append(("Claude", False, "mock brain, no Claude"))
-        else:  # actually ask, so a bad key or a dead login shows up here
+        else:
             try:
                 ok, detail = ping()
             except Exception as e:
@@ -148,7 +152,6 @@ def run(car=None, camera=None, voice=None, face=None, brain=None) -> list[tuple[
     if "google" in (config.VOICE_ENGINE, config.LISTEN_ENGINE):
         out.append(google_check())
     out.append(("voice", any(shutil.which(c) for c in ("afplay", "mpg123", "aplay")), "player found" if any(shutil.which(c) for c in ("afplay", "mpg123", "aplay")) else "no audio player"))
-    # body of the computer
     t = _cpu_temp()
     if t is not None: out.append(("temperature", t < 75, f"{t:.0f} degrees"))
     free = shutil.disk_usage(config.ROOT).free / 1e9; out.append(("disk", free > 0.5, f"{free:.1f} GB free"))
