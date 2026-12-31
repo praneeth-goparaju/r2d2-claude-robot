@@ -39,7 +39,7 @@ def weather_text() -> str:
     w = _get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
              "&current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m"
              "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code"
-             "&timezone=Europe%2FBerlin&forecast_days=2")
+             "&timezone=auto&forecast_days=2")
     c, d = w["current"], w["daily"]
     sky = WMO.get(c["weather_code"], "mixed")
     parts = [f"Now in {config.PLACE}: {_num(c['temperature_2m'])} degrees, feels like {_num(c['apparent_temperature'])}, {sky}, wind {_num(c['wind_speed_10m'])} km/h.",
@@ -51,7 +51,7 @@ def weather_text() -> str:
 def pollen_text() -> str:
     lat, lon = config.LAT, config.LON
     p = _get(f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat}&longitude={lon}"
-             "&current=alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen&timezone=Europe%2FBerlin")
+             "&current=alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen&timezone=auto")
     c = p["current"]
     out = []
     for key, name in (("birch_pollen", "birch"), ("alder_pollen", "alder"), ("grass_pollen", "grass"),
