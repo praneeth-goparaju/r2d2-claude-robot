@@ -6,10 +6,12 @@ where a block is {"type": "text", "text": ...} or
 {"type": "image", "data": base64, "mimeType": "image/jpeg"}.
 """
 import base64
+import threading
 import time
 from datetime import date
 
 from . import assistant, config, explain, memory, selfcheck, sounds
+from .car import STOP
 
 DESCRIPTIONS = {
     "look": "Point the camera and return a photo of what the robot sees. Use pan 0, tilt 0 for straight ahead.",
@@ -48,6 +50,13 @@ READ_ONLY = {"look", "get_distance", "review_patrol", "get_time", "get_weather",
              "get_battery", "read_diary", "self_check", "get_status", "explain_myself"}
 
 
+def clear_stop(brain) -> None:
+    """End a stop, but not while a tool of an earlier request is still running: it would drive on."""
+    toolbox = getattr(brain, "toolbox", None)
+    if toolbox is None or not toolbox.busy():
+        STOP.clear()
+
+
 def text_block(s: str) -> dict:
     return {"type": "text", "text": s}
 
@@ -61,9 +70,11 @@ class Toolbox:
         self.car, self.camera, self.voice, self.face = car, camera, voice, face
         self.timers = assistant.Timers(speak=voice.say)
         self.patrol_photos: list[bytes] = []
-        self.freeze_song, self.dance_moves, self.tunes_played, self.hunt_colors = None, [], [], []  # game state between rounds
+        self.freeze_song, self.dance_moves, self.tunes_played, self.hunt_colors = None, [], [], []
         self.turns_today, self._turns_day = 0, date.today()
-        self.brain = None  # set by the brain that owns this toolbox
+        self.brain = None
+        self.request_ended = False
+        self._running, self._changed = 0, threading.Condition()
 
     def count_turn(self) -> None:
         """One more answered request; the count starts again each day."""
@@ -71,9 +82,29 @@ class Toolbox:
             self.turns_today, self._turns_day = 0, date.today()
         self.turns_today += 1
 
+    def busy(self) -> bool:
+        return self._running > 0
+
+    def wait_until_done(self, timeout: float) -> bool:
+        """Wait for the tool that is still running. False when it did not end in time."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._running == 0, timeout)
+
     def run(self, name: str, args: dict) -> dict:
         """Run one tool. Never raises: a failure becomes an error result Claude can read,
         and the motors are stopped first."""
+        with self._changed:
+            if self.request_ended:
+                return {"content": [text_block("refused: that request has ended")], "is_error": True}
+            self._running += 1
+        try:
+            return self._run(name, args)
+        finally:
+            with self._changed:
+                self._running -= 1
+                self._changed.notify_all()
+
+    def _run(self, name: str, args: dict) -> dict:
         t0 = time.time()
         try:
             out = getattr(self, "t_" + name)(**args)
@@ -90,7 +121,6 @@ class Toolbox:
         config.log("tool", f"{name} took {time.time() - t0:.1f} s: {said[:100]}")
         return {"content": out, "is_error": False}
 
-    # sight, motion, voice
     def t_look(self, pan, tilt):
         self.car.look(pan, tilt)
         jpeg = self.camera.snapshot()
@@ -117,7 +147,6 @@ class Toolbox:
         self.voice.say("Patrol starting.")
         photos, report = patrol.roam(self.car, self.camera, seconds)
         self.patrol_photos = photos
-        # at most six photos go back: the first, the last and those evenly between
         step = max(1, -(-len(photos) // 6))
         shown = photos[::step][:5] + photos[-1:] if len(photos) > 6 else photos
         return [text_block(f"{report}. {len(shown)} of the photos, oldest first:")] + [image_block(p) for p in shown]
@@ -127,7 +156,6 @@ class Toolbox:
             raise RuntimeError("no patrol photos stored")
         return [text_block(f"{len(self.patrol_photos)} photos, oldest first")] + [image_block(p) for p in self.patrol_photos]
 
-    # world
     def t_get_time(self):
         return assistant.now_text()
 
@@ -143,7 +171,6 @@ class Toolbox:
     def t_list_timers(self):
         return self.timers.list()
 
-    # body, fun, memory
     def t_get_battery(self):
         v = self.car.battery_volts()
         if v < 0:
@@ -161,9 +188,8 @@ class Toolbox:
         return self.car.trick(name)
 
     def t_sing(self, song):
-        from .car import STOP
         self.face.show("singing", hold=None)
-        self.face.set_talking(True)   # the mouth moves with the song
+        self.face.set_talking(True)
         side = [1]
 
         def sway():
@@ -179,7 +205,6 @@ class Toolbox:
     def t_dance(self, seconds):
         return self.car.dance(seconds)
 
-    # games
     def _fast(self) -> bool:
         from .car import MockCar
         return isinstance(self.car, MockCar)

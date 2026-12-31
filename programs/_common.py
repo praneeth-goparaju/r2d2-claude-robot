@@ -3,13 +3,13 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `robo` importable
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def args(listen: bool = False, extra: dict | None = None):
     """extra: flags only one program has, as {"--flag": "help text"}."""
     from robo.car import exit_on_signals
-    exit_on_signals()  # every program stops the motors in a finally block
+    exit_on_signals()
     p = argparse.ArgumentParser()
     p.add_argument("--mock", action="store_true", help="fake car and camera (Mac)")
     p.add_argument("--mock-brain", action="store_true", help="no Claude call")

@@ -202,7 +202,9 @@ flowchart TD
 
 - Speed is capped at `MAX_SPEED` (40 of 100) and one move at `MAX_MOVE_SECONDS` (3).
 - There is no rear sensor, so reversing is capped harder: `REVERSE_MAX_SPEED` (30) and `REVERSE_MAX_SECONDS` (1.5).
-- Moving forward, it checks the distance sensor all the time and stops below `STOP_DISTANCE_CM` (25). No reading at all counts as an obstacle.
+- Moving forward, it checks the distance sensor all the time and stops below `STOP_DISTANCE_CM` (25). A sensor that hangs counts as an obstacle. The sensor says the same for "nothing in range" and for "unplugged", so after `NO_ECHO_READINGS_MAX` readings without any echo the car drives forward only slowly (`NO_ECHO_MAX_SPEED`) and for one second at a time, and says so.
+- Words that were not said to the robot are not written to its log. The log (`journalctl` and `/tmp/talk.log`) holds what was said to it and what it answered.
+- The robot can keep its newest recordings as sound files, to find out why it misheard something. They hold everything said near it, so this is off (`KEEP_RECORDINGS = 0`).
 - Any move stops when the floor sensor sees an edge.
 - "Stop" (or the push-to-talk button, or B on the controller) stops the motors at once, without waiting for Claude.
 - Night mode (20:00 to 07:00): a quieter voice, one soft sentence per reply, and no driving.

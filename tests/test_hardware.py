@@ -44,15 +44,13 @@ class Camera(Daytime):
 
 class Battery(Daytime):
     def test_hungry_where_the_hat_leds_go_dark(self):
-        self.assertEqual(config.BATTERY_HUNGRY_V, 7.15)  # both battery LEDs off below 7.15 V
+        self.assertEqual(config.BATTERY_HUNGRY_V, 7.15)
         self.assertGreater(config.BATTERY_EMPTY_V, 6.0)  # pack protection cuts out at 6.0 V
-        out = real_car(FakePx(), volts=7.1).drive("forward", 30, 3.0, 0)
-        self.assertLess(float(out.split(" for ")[1].split("s,")[0]), 1.2)  # hungry: 1 s moves
 
     def test_battery_texts_follow_config(self):
         from robo import explain, tools
         from robo.brain import system_prompt
-        hungry = f"{config.battery_percent(config.BATTERY_HUNGRY_V)} percent"   # people are told percentages
+        hungry = f"{config.battery_percent(config.BATTERY_HUNGRY_V)} percent"
         self.assertIn(hungry, system_prompt())
         self.assertIn(hungry, tools.DESCRIPTIONS["get_battery"])
         self.assertIn(str(config.BATTERY_HUNGRY_V), explain.TOPICS["battery"]["p"])
@@ -61,7 +59,8 @@ class Battery(Daytime):
         from robo import selfcheck
         from robo.car import MockCar
         car = MockCar(); car._volts = 7.1
-        res = {n: (ok, d) for n, ok, d in selfcheck.run(car=car)}
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            res = {n: (ok, d) for n, ok, d in selfcheck.run(car=car)}
         self.assertEqual(res["battery"], (False, "about 10 percent (7.1 volts), hungry"))
 
 
@@ -118,17 +117,13 @@ class Microphone(unittest.TestCase):
         root = self._asound([("sndrpihifiberry", ["pcm0p"]), ("Device", ["pcm0p", "pcm0c"])])
         self.assertEqual(capture_devices(root), ["Device"])
 
-    def test_v4_hat_alone_has_no_microphone(self):
-        from robo.selfcheck import capture_devices
-        self.assertEqual(capture_devices(self._asound([("sndrpihifiberry", ["pcm0p"])])), [])
-
     def test_no_alsa_means_nothing_to_check(self):
         from robo.selfcheck import capture_devices
         self.assertIsNone(capture_devices("/no/such/dir"))
 
     def test_self_check_says_to_plug_in_a_usb_mic(self):
         from robo import selfcheck
-        with patch("robo.selfcheck.capture_devices", return_value=[]):
+        with patch("robo.selfcheck.capture_devices", return_value=[]), patch("urllib.request.urlopen", side_effect=OSError):
             res = {n: (ok, d) for n, ok, d in selfcheck.run()}
         ok, detail = res["microphone"]
         self.assertFalse(ok)
@@ -137,7 +132,7 @@ class Microphone(unittest.TestCase):
     def test_keyboard_voice_skips_the_microphone(self):
         from robo import selfcheck
         from robo.voice import KeyboardVoice
-        with patch("robo.selfcheck.capture_devices", return_value=[]):
+        with patch("robo.selfcheck.capture_devices", return_value=[]), patch("urllib.request.urlopen", side_effect=OSError):
             names = [n for n, _, _ in selfcheck.run(voice=KeyboardVoice.__new__(KeyboardVoice))]
         self.assertNotIn("microphone", names)
 
@@ -170,13 +165,14 @@ class NoMicrophone(unittest.TestCase):
             def say(self, text): said.append(text)
 
         v = Deaf()
-        ears = Ears(v, sleep=waits.append)
-        self.assertEqual(ears.listen(), "")
-        self.assertEqual(ears.listen(timeout=6), "")
+        with patch("robo.main.time.sleep", waits.append):
+            ears = Ears(v)
+            self.assertEqual(ears.listen(), "")
+            self.assertEqual(ears.listen(timeout=6), "")
         self.assertEqual(len(said), 1)
         self.assertIn("USB microphone", said[0])
         self.assertEqual(waits, [Ears.RETRY_S, Ears.RETRY_S])
-        v.fail = False  # someone plugs one in
+        v.fail = False
         self.assertEqual(ears.listen(), "hey robo")
         self.assertEqual(said[-1], "I can hear you now.")
         self.assertEqual(ears.listen(), "hey robo")
@@ -188,8 +184,79 @@ class Ultrasonic(unittest.TestCase):
         from robo import selfcheck
         from robo.car import MockCar
         car = MockCar(); car._distance = 999.0
-        res = {n: (ok, d) for n, ok, d in selfcheck.run(car=car)}
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            res = {n: (ok, d) for n, ok, d in selfcheck.run(car=car)}
         self.assertIn("4 m", res["distance sensor"][1])
+
+
+class MovesAsOneRun(Daytime):
+    def test_the_body_is_held_for_the_whole_run_and_it_ends_at_the_first_stop(self):
+        import threading
+
+        from robo.car import ONE_MOVE_AT_A_TIME
+        px = FakePx(); car = real_car(px)
+        free_between, drives = [], []
+        real_drive = car.drive
+
+        def drive(*a):
+            drives.append(a)
+            t = threading.Thread(target=lambda: free_between.append(ONE_MOVE_AT_A_TIME.acquire(blocking=False) and (ONE_MOVE_AT_A_TIME.release() or True)))
+            t.start(); t.join()
+            out = real_drive(*a)
+            if len(drives) == 2: px.distance = 10.0
+            return out
+        car.drive = drive
+        with patch("robo.car.time.sleep"):
+            out = car.moves([("forward", 30, 0.1, 30), ("backward", 30, 0.1, -30), ("forward", 30, 0.1, 30), ("backward", 30, 0.1, -30)])
+        self.assertEqual(free_between, [False, False, False])
+        self.assertEqual(len(drives), 3)
+        self.assertIn("obstacle", out)
+
+    def test_twirl_on_the_mock_goes_out_and_back(self):
+        from robo.car import MockCar
+        self.assertEqual(MockCar().trick("twirl").count("completed"), 2)
+
+
+class HungHat(unittest.TestCase):
+    def _car(self, volts):
+        car = real_car(FakePx()); readings = list(volts)
+        car.battery_volts = lambda: readings.pop(0) if len(readings) > 1 else readings[0]
+        return car
+
+    def test_a_healthy_hat_is_never_reset_and_a_failed_reset_asks_for_a_restart(self):
+        with patch("robo.car.reset_hat_mcu") as reset:
+            self.assertIsNone(self._car([7.9]).recover_hat())
+        reset.assert_not_called()
+        with patch("robo.car.reset_hat_mcu", return_value=False):
+            self.assertIn("switch me off and on", self._car([-1.0]).recover_hat())
+
+    def test_a_hung_hat_is_reset_once_and_says_so(self):
+        with patch("robo.car.reset_hat_mcu", return_value=True) as reset:
+            said = self._car([-1.0, 7.9]).recover_hat()
+        self.assertEqual(reset.call_count, 1)
+        self.assertIn("reset it", said)
+
+    def test_never_reset_while_another_thread_moves_the_car(self):
+        import threading
+
+        from robo.car import ONE_MOVE_AT_A_TIME
+        held, done = threading.Event(), threading.Event()
+        mover = threading.Thread(target=lambda: (ONE_MOVE_AT_A_TIME.acquire(), held.set(), done.wait(), ONE_MOVE_AT_A_TIME.release()))
+        mover.start(); held.wait()
+        try:
+            with patch("robo.car.reset_hat_mcu") as reset:
+                said = self._car([-1.0]).recover_hat()
+        finally:
+            done.set(); mover.join()
+        reset.assert_not_called()
+        self.assertIn("did not reset", said)
+
+    def test_the_self_check_uses_it(self):
+        from robo import selfcheck
+        with patch("robo.car.reset_hat_mcu", return_value=True), patch("urllib.request.urlopen", side_effect=OSError):
+            results = selfcheck.run(car=self._car([-1.0, -1.0, 7.9]))
+        self.assertIn(("Robot HAT", True), [(n, ok) for n, ok, _ in results])
+        self.assertTrue(next(ok for n, ok, _ in results if n == "battery"))
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ try:
     time.sleep(0.5)
     print(car.drive("backward", 30, 1.0, 0))
     time.sleep(0.5)
-    print(car.drive("forward", 30, 1.0, 25))   # curve right
-    print(car.drive("backward", 30, 1.0, 25))  # and back
+    print(car.drive("forward", 30, 1.0, 25))
+    print(car.drive("backward", 30, 1.0, 25))
     for pan in (-35, 0, 35, 0):
         car.look(pan, 0)
         print(f"camera pan {pan}: distance {car.distance_cm():.0f} cm")

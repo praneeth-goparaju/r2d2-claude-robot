@@ -8,6 +8,7 @@ import base64
 import json
 import math
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -24,22 +25,34 @@ def key() -> str:
     value = os.environ.get("GOOGLE_API_KEY", "")
     if config.is_placeholder(value):
         raise NotAvailable("no GOOGLE_API_KEY in ~/.robo.env")
+    if not re.fullmatch(r"[!-~]+", value):
+        raise RuntimeError("the GOOGLE_API_KEY line in ~/.robo.env has a space or a remark after the key; leave only the key")
     return value
 
 
+def available() -> bool:
+    try:
+        return bool(key())
+    except (NotAvailable, RuntimeError):
+        return False
+
+
 def _post(url: str, body: dict, timeout: float) -> dict:
-    request = urllib.request.Request(f"{url}?key={key()}", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
+    """The key travels in a header, not in the address, and no error text of the
+    libraries is passed on: both can end up in the log, and from there with Claude."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "X-Goog-Api-Key": key()})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as e:
-        # the reason is in the body: "API not enabled", "key not valid", "quota"
         try:
             reason = json.loads(e.read())["error"]["message"]
         except Exception:
             reason = e.reason
-        raise RuntimeError(f"Google said {e.code}: {str(reason)[:120]}") from None
+        raise RuntimeError(f"Google said {e.code}: {str(reason)[:120]}".replace(key(), "<the key>")) from None
+    except Exception as e:
+        raise RuntimeError(f"could not reach Google ({type(e).__name__})") from None
 
 
 def semitones(hz_offset: str, base_hz: float = 200.0) -> float:

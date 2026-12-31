@@ -4,8 +4,8 @@ from pathlib import Path
 
 from . import config, memory
 
-MAX_SIDE = 640      # photos sent to Claude are shrunk to this longest side
-JPEG_QUALITY = 75   # keeps a frame around 50 to 100 KB; the SDK limit is 1 MB
+MAX_SIDE = 640
+JPEG_QUALITY = 75
 
 
 def shrink(jpeg: bytes) -> bytes:
@@ -20,13 +20,14 @@ def shrink(jpeg: bytes) -> bytes:
         img.convert("RGB").save(out, format="JPEG", quality=JPEG_QUALITY)
         return out.getvalue()
     except Exception:
-        return jpeg  # no Pillow: send as is
+        return jpeg
 
 
-START_TIMEOUT_S = 10  # vilib waits forever if the camera never starts; we do not
+START_TIMEOUT_S = 10
 
 
-WEB_VIEW_PORT = 9000  # vilib's own choice
+VILIB_WEB_VIEW_PORT = 9000
+CAMERA_WARMUP_S = 1.5
 
 
 def also_over_ipv6(port: int) -> None:
@@ -50,7 +51,7 @@ def also_over_ipv6(port: int) -> None:
         try:
             server = socket.socket(socket.AF_INET6)
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)  # IPv4 stays with vilib
+            server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             server.bind(("::", port))
             server.listen(5)
         except OSError as e:
@@ -75,7 +76,7 @@ class Camera:
         import threading
         # vilib's welcome banner imports pkg_resources, which newer setuptools dropped
         os.environ.setdefault("VILIB_WELCOME", "False")
-        from vilib import Vilib  # SunFounder library, Pi only
+        from vilib import Vilib
         self.Vilib = Vilib
         # camera_start() loops until the camera thread reports it is running. When
         # that thread fails it only exits itself, so start it with a time limit.
@@ -84,10 +85,10 @@ class Camera:
         starter.join(START_TIMEOUT_S)
         if starter.is_alive():
             raise RuntimeError(f"camera did not start within {START_TIMEOUT_S} seconds")
-        if config.CAMERA_WEB_VIEW:  # live view at http://<pi>:9000/mjpg, no password
+        if config.CAMERA_WEB_VIEW:
             Vilib.display(local=False, web=True)
-            also_over_ipv6(WEB_VIEW_PORT)
-        time.sleep(1.5)  # first frames take a moment
+            also_over_ipv6(VILIB_WEB_VIEW_PORT)
+        time.sleep(CAMERA_WARMUP_S)
 
     def snapshot(self) -> bytes:
         import cv2

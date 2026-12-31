@@ -16,8 +16,7 @@ WMO = {0: "clear sky", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45:
        71: "light snow", 73: "snow", 75: "heavy snow", 80: "rain showers", 81: "rain showers", 82: "heavy showers",
        95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail"}
 
-# Pollen levels in grains per cubic metre, rough bands used by German forecasts
-POLLEN_BANDS = [(0.5, "none"), (10, "low"), (50, "moderate"), (10**9, "high")]
+POLLEN_BANDS_GRAINS_PER_M3 = [(0.5, "none"), (10, "low"), (50, "moderate"), (10**9, "high")]
 
 
 def _get(url: str) -> dict:
@@ -58,7 +57,7 @@ def pollen_text() -> str:
     for key, name in (("birch_pollen", "birch"), ("alder_pollen", "alder"), ("grass_pollen", "grass"),
                       ("mugwort_pollen", "mugwort"), ("ragweed_pollen", "ragweed")):
         val = c.get(key) or 0.0
-        band = next(b for limit, b in POLLEN_BANDS if val < limit)
+        band = next(b for limit, b in POLLEN_BANDS_GRAINS_PER_M3 if val < limit)
         out.append(f"{name} {band}")
     note = " Open-Meteo has no data for ash, hazel, oak or beech, which also cause allergies for some people."
     return "Pollen in " + config.PLACE + " right now: " + ", ".join(out) + "." + note
