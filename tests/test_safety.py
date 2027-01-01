@@ -365,6 +365,9 @@ class DirectApi(unittest.TestCase):
         self.assertTrue(r["is_error"]); self.assertIn("error", r["content"][0]["text"])
         self.assertTrue(tb.run("review_patrol", {})["is_error"])
         self.assertEqual(tb.run("get_distance", {})["content"][0]["text"], "120 cm")
+        with patch.object(tb.car, "stop", side_effect=OSError("bus gone")):
+            text = tb.run("no_such_tool", {})["content"][0]["text"]
+        self.assertIn("may still run: bus gone", text)
 
 
 if __name__ == "__main__":

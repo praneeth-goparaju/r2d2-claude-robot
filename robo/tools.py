@@ -109,12 +109,13 @@ class Toolbox:
         try:
             out = getattr(self, "t_" + name)(**args)
         except Exception as e:
+            error = str(e)
             try:
                 self.car.stop()
-            except Exception:
-                pass
-            config.log("tool", f"{name} failed after {time.time() - t0:.1f} s: {e}")
-            return {"content": [text_block(f"error: {e}")], "is_error": True}
+            except Exception as failed:
+                error += f". The motors could not be stopped and may still run: {failed}"
+            config.log("tool", f"{name} failed after {time.time() - t0:.1f} s: {error}")
+            return {"content": [text_block(f"error: {error}")], "is_error": True}
         if isinstance(out, str):
             out = [text_block(out)]
         said = next((b["text"] for b in out if b["type"] == "text"), "")
