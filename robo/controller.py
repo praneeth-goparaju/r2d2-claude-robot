@@ -169,8 +169,8 @@ def run_in_background(car, camera, busy=None, on_use=None, end_request=None, end
                 config.log("controller", f"stopped working ({e!r}), trying again")
                 try:
                     car.stop()
-                except Exception:
-                    pass
+                except Exception as failed:
+                    config.log("controller", f"the motors could not be stopped: {failed!r}")
                 ending.wait(SEARCH_EVERY_S)
 
     thread = threading.Thread(target=loop, daemon=True, name="controller")
